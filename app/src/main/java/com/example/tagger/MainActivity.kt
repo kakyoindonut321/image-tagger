@@ -1,5 +1,9 @@
 package com.example.tagger
 
+import androidx.compose.foundation.verticalScroll
+
+import kotlinx.coroutines.sync.withPermit
+
 import android.app.Activity
 import android.content.SharedPreferences
 import kotlinx.coroutines.delay
@@ -98,6 +102,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        FolderCounts.clear()
 
         hasAccess = Environment.isExternalStorageManager()
 
@@ -319,6 +324,10 @@ fun App(
         mutableStateOf<ViewerRequest?>(null)
     }
 
+    var confirmRootChange by remember {
+        mutableStateOf(false)
+    }
+
     when {
         !hasAccess -> PermissionScreen(onRequestAccess)
 
@@ -335,21 +344,57 @@ fun App(
             }
         )
 
-        else -> Box(Modifier.fillMaxSize()) {
+        else -> {
 
-            Browser(
-                root = rootPath!!,
-                prefs = prefs,
-                viewerOpen = viewer != null,
-                onOpen = { viewer = it },
-                onChangeRoot = { pickingRoot = true }
-            )
+            val repo = remember(rootPath) {
+                TagRepo(File(rootPath!!))
+            }
 
-            viewer?.let {
-                Viewer(
-                    it,
-                    onClose = { viewer = null }
+            LaunchedEffect(repo) {
+                repo.load()
+            }
+
+            Box(Modifier.fillMaxSize()) {
+
+                Browser(
+                    root = rootPath!!,
+                    prefs = prefs,
+                    repo = repo,
+                    viewerOpen = viewer != null,
+                    onOpen = { viewer = it },
+                    onChangeRoot = { confirmRootChange = true }
                 )
+
+                viewer?.let {
+                    Viewer(
+                        it,
+                        onClose = { viewer = null }
+                    )
+                }
+
+                if (confirmRootChange) {
+                    AlertDialog(
+                        onDismissRequest = { confirmRootChange = false },
+                        title = { Text("Change root folder?") },
+                        text = {
+                            Text(
+                                "Your tags are saved inside your folders, so nothing is lost. " +
+                                        "But the app will use the tag list stored in the new root, " +
+                                        "and your current tags will not show until you pick this root again.\n\n" +
+                                        "Only continue if you really mean to switch."
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmRootChange = false
+                                pickingRoot = true
+                            }) { Text("Change root") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmRootChange = false }) { Text("Cancel") }
+                        }
+                    )
+                }
             }
         }
     }
@@ -504,6 +549,7 @@ fun FolderPicker(
 fun Browser(
     root: String,
     prefs: SharedPreferences,
+    repo: TagRepo,
     viewerOpen: Boolean,
     onOpen: (ViewerRequest) -> Unit,
     onChangeRoot: () -> Unit
@@ -562,6 +608,16 @@ fun Browser(
         mutableStateOf(true)
     }
 
+    var showTagDebug by remember {
+        mutableStateOf(false)
+    }
+
+//    val scope = rememberCoroutineScope()
+
+//    var testReport by remember {
+//        mutableStateOf<String?>(null)
+//    }
+
     /** Moves to another folder. restore = true when going up, false when entering. */
     fun goTo(target: File, restore: Boolean) {
 
@@ -604,6 +660,14 @@ fun Browser(
         }
 
         loading = false
+    }
+
+    LaunchedEffect(current) {
+        repo.openFolder(current, force = false)
+    }
+
+    LaunchedEffect(reload) {
+        if (reload > 0) repo.openFolder(current, force = true)
     }
 
     val sorted = remember(listing, sortKey, ascending) {
@@ -706,7 +770,7 @@ fun Browser(
             }
 
             OutlinedButton(onClick = {
-
+                FolderCounts.clear()
                 pendingRestore = intArrayOf(
                     gridState.firstVisibleItemIndex,
                     gridState.firstVisibleItemScrollOffset
@@ -717,6 +781,20 @@ fun Browser(
             }) {
                 Text("Reload")
             }
+
+            OutlinedButton(onClick = { showTagDebug = true }) {
+                Text("Tags")
+            }
+
+//            OutlinedButton(onClick = {
+//                scope.launch {
+//                    testReport = withContext(Dispatchers.IO) {
+//                        runTagSelfTest(rootFile)
+//                    }
+//                }
+//            }) {
+//                Text("Test")
+//            }
 
             Box {
 
@@ -782,6 +860,27 @@ fun Browser(
             }
         }
 
+//        testReport?.let { report ->
+//            AlertDialog(
+//                onDismissRequest = { testReport = null },
+//                confirmButton = {
+//                    TextButton(onClick = { testReport = null }) { Text("Close") }
+//                },
+//                title = { Text("Tag storage test") },
+//                text = {
+//                    Text(
+//                        report,
+//                        fontSize = 13.sp,
+//                        modifier = Modifier.verticalScroll(rememberScrollState())
+//                    )
+//                }
+//            )
+//        }
+
+        if (showTagDebug) {
+            TagDebugDialog(repo, current, media) { showTagDebug = false }
+        }
+
         HorizontalDivider(
             Modifier.padding(top = 6.dp)
         )
@@ -811,6 +910,7 @@ fun Browser(
 
                         FolderTile(
                             file,
+                            reloadKey = reload,
                             onClick = {
                                 goTo(file, false)
                             }
@@ -952,21 +1052,39 @@ fun BoxScope.FastScrollbar(state: LazyGridState) {
     }
 }
 
+/** Remembers each folder's item count while the app runs, so scrolling back is instant. */
+object FolderCounts {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
+    private val gate = kotlinx.coroutines.sync.Semaphore(2)
+
+    fun cached(dir: File): Int? = cache[dir.path]?.second
+
+    fun clear() = cache.clear()
+
+    suspend fun count(dir: File): Int? = withContext(Dispatchers.IO) {
+        val mtime = dir.lastModified()
+        val hit = cache[dir.path]
+        if (hit != null && hit.first == mtime) return@withContext hit.second
+
+        gate.withPermit {
+            val n = dir.list()?.count { !it.startsWith(".") }
+            if (n != null) cache[dir.path] = mtime to n
+            n
+        }
+    }
+}
 
 @Composable
 fun FolderTile(
     dir: File,
+    reloadKey: Int,
     onClick: () -> Unit
 ) {
 
-    // Counts everything inside except hidden files. Loaded only when the tile is on screen.
-    val count by produceState<Int?>(null, dir) {
-
-        value = withContext(Dispatchers.IO) {
-            dir.list()?.count {
-                !it.startsWith(".")
-            }
-        }
+    // Shows the remembered count immediately; recounts only if the folder changed.
+    val count by produceState<Int?>(FolderCounts.cached(dir), dir, reloadKey) {
+        if (value == null) delay(100)
+        FolderCounts.count(dir)?.let { value = it }
     }
 
     Column(
@@ -999,6 +1117,56 @@ fun FolderTile(
         )
     }
 }
+
+//
+//
+//@Composable
+//fun FolderTile(
+//    dir: File,
+//    onClick: () -> Unit
+//) {
+//
+//    // Counts everything inside except hidden files. Loaded only when the tile is on screen.
+//    val count by produceState<Int?>(null, dir) {
+//
+//        value = withContext(Dispatchers.IO) {
+//            dir.list()?.count {
+//                !it.startsWith(".")
+//            }
+//        }
+//    }
+//
+//    Column(
+//        Modifier
+//            .aspectRatio(1f)
+//            .background(Color(0xFF2A2A2A))
+//            .clickable(onClick = onClick)
+//            .padding(6.dp),
+//        horizontalAlignment = Alignment.CenterHorizontally,
+//        verticalArrangement = Arrangement.Center
+//    ) {
+//
+//        Text(
+//            "\uD83D\uDCC1",
+//            fontSize = 32.sp
+//        )
+//
+//        Text(
+//            dir.name,
+//            fontSize = 12.sp,
+//            maxLines = 2,
+//            overflow = TextOverflow.Ellipsis,
+//            textAlign = TextAlign.Center
+//        )
+//
+//        Text(
+//            count?.let { "$it items" } ?: "",
+//            fontSize = 11.sp,
+//            color = Color.Gray
+//        )
+//    }
+//}
+
 
 
 @Composable
@@ -1124,7 +1292,7 @@ fun Viewer(req: ViewerRequest, onClose: () -> Unit) {
                 Text(
                     "${pager.currentPage + 1} / ${req.items.size}",
                     fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()),
                 )
             }
         }

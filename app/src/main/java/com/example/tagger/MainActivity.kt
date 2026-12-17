@@ -52,6 +52,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -368,6 +369,7 @@ fun App(
                 viewer?.let {
                     Viewer(
                         it,
+                        repo,
                         onClose = { viewer = null }
                     )
                 }
@@ -921,6 +923,7 @@ fun Browser(
                         MediaTile(
                             file, e.isVideo, thumbPx,
                             paused = viewerOpen && (e.ext == "gif" || e.ext == "webp"),
+                            tagCount = repo.activeTagsOf(current, e.name).size,
                             onClick = {
                                 onOpen(ViewerRequest(current, media, media.indexOfFirst { it.name == e.name }))
                             }
@@ -1170,7 +1173,14 @@ fun FolderTile(
 
 
 @Composable
-fun MediaTile(file: File, isVideo: Boolean, px: Int, paused: Boolean, onClick: () -> Unit) {
+fun MediaTile(
+    file: File,
+    isVideo: Boolean,
+    px: Int,
+    paused: Boolean,
+    tagCount: Int,
+    onClick: () -> Unit
+) {
 
     val ctx = LocalContext.current
 
@@ -1223,6 +1233,21 @@ fun MediaTile(file: File, isVideo: Boolean, px: Int, paused: Boolean, onClick: (
                     .padding(6.dp)
             )
         }
+
+        if (tagCount > 0) {
+
+            Text(
+                "\uD83C\uDFF7 $tagCount",
+                fontSize = 11.sp,
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xAA000000))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
     }
 }
 
@@ -1237,9 +1262,10 @@ data class ViewerRequest(
 
 
 @Composable
-fun Viewer(req: ViewerRequest, onClose: () -> Unit) {
+fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
     var playingIdx by remember { mutableStateOf<Int?>(null) }
     var showBars by remember { mutableStateOf(false) }
+    var showTags by remember { mutableStateOf(false) }
     val pager = rememberPagerState(initialPage = req.start.coerceAtLeast(0)) { req.items.size }
     val scope = rememberCoroutineScope()
 
@@ -1253,46 +1279,73 @@ fun Viewer(req: ViewerRequest, onClose: () -> Unit) {
         onDispose { c.show(WindowInsetsCompat.Type.systemBars()) }
     }
 
-    BackHandler { if (playingIdx != null) playingIdx = null else onClose() }
+    // Back closes the player first, then the tag sheet, then the viewer.
+    BackHandler {
+        if (playingIdx != null) playingIdx = null
+        else if (showTags) showTags = false
+        else onClose()
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(
-            state = pager,
-            modifier = Modifier.fillMaxSize(),
-            beyondViewportPageCount = 1,
-            key = { req.items[it].name }
-        ) { page ->
-            val e = req.items[page]
-            val file = remember(e) { File(req.dir, e.name) }
-            if (e.isVideo) {
-                VideoPage(file, onTap = { showBars = !showBars }, onPlay = { playingIdx = page })
-            } else {
-                ImagePage(file, e.ext, active = page == pager.currentPage, onTap = { showBars = !showBars })
-            }
-        }
 
-        if (showBars) {
-            Row(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .background(Color(0xCC000000))
-                    .displayCutoutPadding()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconBtn(Ic.BACK, onClick = onClose)
-                Text(
-                    req.items[pager.currentPage].name,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontSize = 14.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    "${pager.currentPage + 1} / ${req.items.size}",
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()),
+        Column(Modifier.fillMaxSize()) {
+
+            // The image area. It gets shorter when the tag sheet is open.
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+
+                HorizontalPager(
+                    state = pager,
+                    modifier = Modifier.fillMaxSize(),
+                    beyondViewportPageCount = 1,
+                    key = { req.items[it].name }
+                ) { page ->
+                    val e = req.items[page]
+                    val file = remember(e) { File(req.dir, e.name) }
+                    if (e.isVideo) {
+                        VideoPage(file, onTap = { showBars = !showBars }, onPlay = { playingIdx = page })
+                    } else {
+                        ImagePage(file, e.ext, active = page == pager.currentPage, onTap = { showBars = !showBars })
+                    }
+                }
+
+                if (showBars) {
+                    Row(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .background(Color(0xCC000000))
+                            .displayCutoutPadding()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconBtn(Ic.BACK, onClick = onClose)
+                        Text(
+                            req.items[pager.currentPage].name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconBtn(
+                            Ic.TAG,
+                            onClick = { showTags = !showTags },
+                            tint = if (showTags) Color(0xFF8AB4F8) else Color.White
+                        )
+                        Text(
+                            "${pager.currentPage + 1} / ${req.items.size}",
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()),
+                        )
+                    }
+                }
+            }
+
+            if (showTags) {
+                ViewerTagSheet(
+                    repo = repo,
+                    dir = req.dir,
+                    fileName = req.items[pager.currentPage].name,
+                    onClose = { showTags = false }
                 )
             }
         }
@@ -1536,7 +1589,7 @@ fun PlayerScreen(
 }
 
 
-enum class Ic { PLAY, PAUSE, NEXT, PREV, LOOP, BACK }
+enum class Ic { PLAY, PAUSE, NEXT, PREV, LOOP, BACK, TAG }
 
 fun DrawScope.drawIcon(kind: Ic, color: Color) {
     val w = size.width
@@ -1591,6 +1644,21 @@ fun DrawScope.drawIcon(kind: Ic, color: Color) {
             val sw = w * 0.1f
             drawLine(color, Offset(w * 0.65f, h * 0.15f), Offset(w * 0.3f, h * 0.5f), sw, StrokeCap.Round)
             drawLine(color, Offset(w * 0.3f, h * 0.5f), Offset(w * 0.65f, h * 0.85f), sw, StrokeCap.Round)
+        }
+        Ic.TAG -> {
+            drawPath(
+                Path().apply {
+                    moveTo(w * 0.14f, h * 0.14f)
+                    lineTo(w * 0.56f, h * 0.14f)
+                    lineTo(w * 0.88f, h * 0.46f)
+                    lineTo(w * 0.46f, h * 0.88f)
+                    lineTo(w * 0.14f, h * 0.56f)
+                    close()
+                },
+                color,
+                style = Stroke(width = w * 0.09f, join = StrokeJoin.Round)
+            )
+            drawCircle(color, radius = w * 0.06f, center = Offset(w * 0.32f, h * 0.32f))
         }
     }
 }

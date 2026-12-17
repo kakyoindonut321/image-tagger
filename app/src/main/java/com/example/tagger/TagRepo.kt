@@ -221,6 +221,15 @@ class TagRepo(val rootDir: File) {
         return folderFiles[dir.path]?.get(fileName) ?: emptyList()
     }
 
+    /** How many files in this folder carry each tag id. Updates the screen on changes. */
+    fun tagCounts(dir: File): Map<Int, Int> {
+        version // subscribe
+        val out = HashMap<Int, Int>()
+        val files = folderFiles[dir.path] ?: return out
+        for (ids in files.values) for (id in ids) out[id] = (out[id] ?: 0) + 1
+        return out
+    }
+
     /** The live (not deleted) tags on one file, with names. Updates the screen on changes. */
     fun activeTagsOf(dir: File, fileName: String): List<Tag> {
         val ids = tagsOf(dir, fileName)
@@ -313,7 +322,7 @@ class TagRepo(val rootDir: File) {
     }
 
     /** Adds the tag to the file if missing, removes it if present. Returns null or a message. */
-    suspend fun toggleTag(dir: File, fileName: String, tagId: Int): String? = lock.withLock {
+    suspend fun toggleTag(dir: File, fileName: String, tagId: Int, only: Boolean? = null): String? = lock.withLock {
         if (rootBroken) return@withLock "Root tag file is damaged. Saving is switched off"
 
         val key = dir.path
@@ -322,7 +331,12 @@ class TagRepo(val rootDir: File) {
         val files = folderFiles[key] ?: return@withLock "This folder's tags are not loaded yet"
 
         val old = files[fileName] ?: emptyList()
-        val updated = if (tagId in old) old - tagId else old + tagId
+        val has = tagId in old
+
+        // only = true: make sure it is there. only = false: make sure it is gone. null: flip it.
+        if (only != null && has == only) return@withLock null
+
+        val updated = if (has) old - tagId else old + tagId
         val newFiles =
             if (updated.isEmpty()) files - fileName else files + (fileName to updated)
 

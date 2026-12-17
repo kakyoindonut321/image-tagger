@@ -1,0 +1,1456 @@
+package com.example.tagger
+
+import android.app.Activity
+import android.content.SharedPreferences
+import kotlinx.coroutines.delay
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
+
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import coil3.compose.setSingletonImageLoaderFactory
+import coil3.decode.BitmapFactoryDecoder
+import coil3.gif.AnimatedImageDecoder
+import coil3.memory.MemoryCache
+import coil3.request.ImageRequest
+import coil3.size.Scale
+import coil3.video.VideoFrameDecoder
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
+
+import java.io.File
+import kotlin.math.cos
+import kotlin.math.sin
+
+
+class MainActivity : ComponentActivity() {
+
+    private var hasAccess by mutableStateOf(false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        hasAccess = Environment.isExternalStorageManager()
+
+        setContent {
+            // Thumbnail loader settings (Coil)
+            setSingletonImageLoaderFactory { context ->
+                ImageLoader.Builder(context)
+                    .components {
+                        add(VideoFrameDecoder.Factory())
+                    }
+                    .memoryCache {
+                        MemoryCache.Builder()
+                            .maxSizePercent(context, 0.25)
+                            .build()
+                    }
+                    .build()
+            }
+
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Surface(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .systemBarsPadding()
+                    ) {
+                        App(
+                            hasAccess = hasAccess,
+                            onRequestAccess = ::openAllFilesSettings
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hasAccess = Environment.isExternalStorageManager()
+    }
+
+    private fun openAllFilesSettings() {
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        } catch (e: Exception) {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            )
+        }
+    }
+}
+
+
+// ---------- Data ----------
+
+val IMAGE_EXT = setOf(
+    "jpg", "jpeg", "jfif", "png", "gif",
+    "webp", "heic", "heif", "bmp", "avif"
+)
+
+val VIDEO_EXT = setOf(
+    "mp4", "mkv", "webm", "mov", "3gp", "avi", "m4v"
+)
+
+
+enum class SortKey(val label: String) {
+    NAME("Name"),
+    DATE("Date modified"),
+    SIZE("Size"),
+    TYPE("Type")
+}
+
+
+data class Entry(
+    val name: String,
+    val isDir: Boolean,
+    val isVideo: Boolean,
+    val ext: String,
+    val size: Long,
+    val modified: Long
+)
+
+
+data class Listing(
+    val entries: List<Entry>,
+    val stats: String
+)
+
+
+/** One bulk listing. Shows folders and image/video files only. Sorting happens elsewhere. */
+fun loadFolder(dir: File): Listing {
+    val t0 = System.nanoTime()
+
+    val raw = dir.listFiles()
+        ?: return Listing(emptyList(), "Cannot read this folder")
+
+    val t1 = System.nanoTime()
+
+    val list = ArrayList<Entry>(raw.size)
+
+    for (f in raw) {
+        val name = f.name
+
+        if (name.startsWith(".")) continue
+
+        val ext = name.substringAfterLast('.', "").lowercase()
+
+        when {
+            ext in IMAGE_EXT ->
+                list.add(
+                    Entry(
+                        name,
+                        false,
+                        false,
+                        ext,
+                        f.length(),
+                        f.lastModified()
+                    )
+                )
+
+            ext in VIDEO_EXT ->
+                list.add(
+                    Entry(
+                        name,
+                        false,
+                        true,
+                        ext,
+                        f.length(),
+                        f.lastModified()
+                    )
+                )
+
+            f.isDirectory ->
+                list.add(
+                    Entry(
+                        name,
+                        true,
+                        false,
+                        "",
+                        0L,
+                        f.lastModified()
+                    )
+                )
+        }
+    }
+
+    val t2 = System.nanoTime()
+
+    fun ms(a: Long, b: Long) = (b - a) / 1_000_000
+
+    return Listing(
+        list,
+        "list ${ms(t0, t1)} ms | read info ${ms(t1, t2)} ms"
+    )
+}
+
+
+/** Folders first, then files. Sort is done in memory so changing it is instant. */
+fun sortEntries(
+    list: List<Entry>,
+    key: SortKey,
+    asc: Boolean
+): List<Entry> {
+
+    val nameCmp = Comparator<Entry> { a, b ->
+        a.name.compareTo(b.name, ignoreCase = true)
+    }
+
+    val fileCmp: Comparator<Entry> = when (key) {
+        SortKey.NAME -> nameCmp
+        SortKey.DATE -> compareBy<Entry> { it.modified }.then(nameCmp)
+        SortKey.SIZE -> compareBy<Entry> { it.size }.then(nameCmp)
+        SortKey.TYPE -> compareBy<Entry> { it.ext }.then(nameCmp)
+    }
+
+    // Folders are always A to Z, except when sorting by name descending.
+    val folderCmp =
+        if (key == SortKey.NAME && !asc) nameCmp.reversed()
+        else nameCmp
+
+    val folders = list
+        .filter { it.isDir }
+        .sortedWith(folderCmp)
+
+    val files = list
+        .filter { !it.isDir }
+        .sortedWith(if (asc) fileCmp else fileCmp.reversed())
+
+    return folders + files
+}
+
+
+// ---------- Screens ----------
+
+@Composable
+fun App(
+    hasAccess: Boolean,
+    onRequestAccess: () -> Unit
+) {
+    val ctx = LocalContext.current
+
+    val prefs = remember {
+        ctx.getSharedPreferences("tagger", Context.MODE_PRIVATE)
+    }
+
+    var rootPath by remember {
+        mutableStateOf(prefs.getString("root", null))
+    }
+
+    var pickingRoot by remember {
+        mutableStateOf(false)
+    }
+
+    var viewer by remember {
+        mutableStateOf<ViewerRequest?>(null)
+    }
+
+    when {
+        !hasAccess -> PermissionScreen(onRequestAccess)
+
+        rootPath == null || pickingRoot -> FolderPicker(
+            start = rootPath ?: Environment.getExternalStorageDirectory().path,
+            canCancel = rootPath != null,
+            onChosen = {
+                prefs.edit().putString("root", it).apply()
+                rootPath = it
+                pickingRoot = false
+            },
+            onCancel = {
+                pickingRoot = false
+            }
+        )
+
+        else -> Box(Modifier.fillMaxSize()) {
+
+            Browser(
+                root = rootPath!!,
+                prefs = prefs,
+                viewerOpen = viewer != null,
+                onOpen = { viewer = it },
+                onChangeRoot = { pickingRoot = true }
+            )
+
+            viewer?.let {
+                Viewer(
+                    it,
+                    onClose = { viewer = null }
+                )
+            }
+        }
+    }
+}
+
+
+/** Each folder remembers its own sort. Default: Name, ascending. */
+fun readSort(
+    prefs: SharedPreferences,
+    path: String
+): Pair<SortKey, Boolean> {
+
+    val s = prefs.getString("sort:$path", null)
+        ?: return SortKey.NAME to true
+
+    val parts = s.split("|")
+
+    val key = runCatching {
+        SortKey.valueOf(parts[0])
+    }.getOrDefault(SortKey.NAME)
+
+    return key to (parts.getOrNull(1) != "desc")
+}
+
+
+@Composable
+fun PermissionScreen(onRequest: () -> Unit) {
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+
+        Text(
+            "Tagger needs All files access",
+            fontSize = 22.sp
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        Text(
+            "This lets the app read your folders directly, which is much faster. " +
+                    "It never changes your photos or videos. Tap the button, turn on " +
+                    "\"Allow access to manage all files\", then come back."
+        )
+
+        Spacer(Modifier.height(24.dp))
+
+        Button(onClick = onRequest) {
+            Text("Open settings")
+        }
+    }
+}
+
+
+@Composable
+fun FolderPicker(
+    start: String,
+    canCancel: Boolean,
+    onChosen: (String) -> Unit,
+    onCancel: () -> Unit
+) {
+
+    val top = remember {
+        Environment.getExternalStorageDirectory()
+    }
+
+    var dir by remember {
+        mutableStateOf(File(start))
+    }
+
+    val subs = remember(dir) {
+        (dir.listFiles() ?: emptyArray())
+            .filter {
+                it.isDirectory && !it.name.startsWith(".")
+            }
+            .sortedBy {
+                it.name.lowercase()
+            }
+    }
+
+    val atTop = dir.path == top.path
+
+    BackHandler(enabled = !atTop) {
+        dir = dir.parentFile ?: top
+    }
+
+    Column(Modifier.fillMaxSize()) {
+
+        Text(
+            "Choose the root folder",
+            fontSize = 20.sp,
+            modifier = Modifier.padding(16.dp)
+        )
+
+        Text(
+            dir.path,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
+
+        Row(
+            Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+
+            Button(onClick = {
+                onChosen(dir.path)
+            }) {
+                Text("Use this folder")
+            }
+
+            if (!atTop) {
+                OutlinedButton(
+                    onClick = {
+                        dir = dir.parentFile ?: top
+                    }
+                ) {
+                    Text("Up")
+                }
+            }
+
+            if (canCancel) {
+                OutlinedButton(onClick = onCancel) {
+                    Text("Cancel")
+                }
+            }
+        }
+
+        HorizontalDivider()
+
+        LazyColumn(Modifier.weight(1f)) {
+
+            items(subs, key = { it.path }) { f ->
+
+                Text(
+                    "\uD83D\uDCC1  ${f.name}",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { dir = f }
+                        .padding(16.dp)
+                )
+            }
+        }
+    }
+}
+
+
+@Composable
+fun Browser(
+    root: String,
+    prefs: SharedPreferences,
+    viewerOpen: Boolean,
+    onOpen: (ViewerRequest) -> Unit,
+    onChangeRoot: () -> Unit
+) {
+
+    val rootFile = remember(root) {
+        File(root)
+    }
+
+    var current by remember(root) {
+        mutableStateOf(rootFile)
+    }
+
+    var listing by remember {
+        mutableStateOf(Listing(emptyList(), "Loading..."))
+    }
+
+    var reload by remember {
+        mutableIntStateOf(0)
+    }
+
+    var sortMenu by remember {
+        mutableStateOf(false)
+    }
+
+    var sortVersion by remember {
+        mutableIntStateOf(0)
+    }
+
+    val (sortKey, ascending) = remember(current, sortVersion) {
+        readSort(prefs, current.path)
+    }
+
+    fun onSort(k: SortKey, a: Boolean) {
+        prefs.edit()
+            .putString(
+                "sort:${current.path}",
+                "${k.name}|${if (a) "asc" else "desc"}"
+            )
+            .apply()
+
+        sortVersion++
+    }
+
+    val gridState = rememberLazyGridState()
+
+    val positions = remember {
+        HashMap<String, IntArray>()
+    }
+
+    var pendingRestore by remember {
+        mutableStateOf<IntArray?>(null)
+    }
+
+    var loading by remember {
+        mutableStateOf(true)
+    }
+
+    /** Moves to another folder. restore = true when going up, false when entering. */
+    fun goTo(target: File, restore: Boolean) {
+
+        positions[current.path] = intArrayOf(
+            gridState.firstVisibleItemIndex,
+            gridState.firstVisibleItemScrollOffset
+        )
+
+        pendingRestore = if (restore) {
+            positions[target.path]
+        } else {
+            null
+        }
+
+        current = target
+    }
+
+    val density = LocalDensity.current
+
+    val thumbPx = remember(density) {
+        with(density) {
+            128.dp.roundToPx()
+        }
+    }
+
+    val atRoot = current.path == rootFile.path
+
+    BackHandler(enabled = !atRoot) {
+        goTo(current.parentFile ?: rootFile, true)
+    }
+
+    LaunchedEffect(current, reload) {
+
+        loading = true
+
+        listing = Listing(emptyList(), "Loading...")
+
+        listing = withContext(Dispatchers.IO) {
+            loadFolder(current)
+        }
+
+        loading = false
+    }
+
+    val sorted = remember(listing, sortKey, ascending) {
+        sortEntries(listing.entries, sortKey, ascending)
+    }
+
+    // Media-only list, preserving the same order as the displayed grid.
+    val media = remember(sorted) {
+        sorted.filter { !it.isDir }
+    }
+
+    // After a folder or sort change: restore the saved position, or go to the top.
+    LaunchedEffect(sorted, loading) {
+
+        if (loading) return@LaunchedEffect
+
+        val p = pendingRestore
+
+        if (p != null) {
+            gridState.scrollToItem(p[0], p[1])
+            pendingRestore = null
+        } else {
+            gridState.scrollToItem(0)
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+
+        val crumbs = remember(current, rootFile) {
+
+            val list = ArrayList<File>()
+
+            var f: File? = current
+
+            while (f != null) {
+                list.add(f)
+
+                if (f.path == rootFile.path) break
+
+                f = f.parentFile
+            }
+
+            list.reversed()
+        }
+
+        val crumbScroll = rememberScrollState()
+
+        LaunchedEffect(crumbs) {
+            withFrameNanos { }
+            crumbScroll.scrollTo(crumbScroll.maxValue)
+        }
+
+        Row(
+            Modifier
+                .horizontalScroll(crumbScroll)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+
+            crumbs.forEachIndexed { i, f ->
+
+                if (i > 0) {
+                    Text("\u203A", color = Color.Gray)
+                }
+
+                val last = f == crumbs.last()
+
+                Text(
+                    f.name,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    color = if (last) Color.White else Color(0xFF8AB4F8),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(enabled = !last) {
+                            goTo(f, true)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        Text(
+            "${sorted.size} items | ${sortKey.label} ${if (ascending) "ascending" else "descending"}" +
+                    " | ${listing.stats}",
+            fontSize = 12.sp,
+            modifier = Modifier.padding(
+                horizontal = 16.dp,
+                vertical = 4.dp
+            )
+        )
+
+        Row(
+            Modifier.padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+
+            OutlinedButton(onClick = onChangeRoot) {
+                Text("Root")
+            }
+
+            OutlinedButton(onClick = {
+
+                pendingRestore = intArrayOf(
+                    gridState.firstVisibleItemIndex,
+                    gridState.firstVisibleItemScrollOffset
+                )
+
+                reload++
+
+            }) {
+                Text("Reload")
+            }
+
+            Box {
+
+                OutlinedButton(
+                    onClick = {
+                        sortMenu = true
+                    }
+                ) {
+                    Text("Sort")
+                }
+
+                DropdownMenu(
+                    expanded = sortMenu,
+                    onDismissRequest = {
+                        sortMenu = false
+                    }
+                ) {
+
+                    SortKey.entries.forEach { k ->
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    (if (k == sortKey) "\u2713  " else "      ") +
+                                            k.label
+                                )
+                            },
+                            onClick = {
+                                onSort(k, ascending)
+                                sortMenu = false
+                            }
+                        )
+                    }
+
+                    HorizontalDivider()
+
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                (if (ascending) "\u2713  " else "      ") +
+                                        "Ascending"
+                            )
+                        },
+                        onClick = {
+                            onSort(sortKey, true)
+                            sortMenu = false
+                        }
+                    )
+
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                (if (!ascending) "\u2713  " else "      ") +
+                                        "Descending"
+                            )
+                        },
+                        onClick = {
+                            onSort(sortKey, false)
+                            sortMenu = false
+                        }
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(
+            Modifier.padding(top = 6.dp)
+        )
+
+        Box(Modifier.weight(1f)) {
+
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(110.dp),
+                state = gridState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+
+                items(
+                    sorted,
+                    key = { it.name },
+                    contentType = { if (it.isDir) 0 else 1 }
+                ) { e ->
+
+                    val file = remember(current, e.name) {
+                        File(current, e.name)
+                    }
+
+                    if (e.isDir) {
+
+                        FolderTile(
+                            file,
+                            onClick = {
+                                goTo(file, false)
+                            }
+                        )
+
+                    } else {
+
+                        MediaTile(
+                            file, e.isVideo, thumbPx,
+                            paused = viewerOpen && (e.ext == "gif" || e.ext == "webp"),
+                            onClick = {
+                                onOpen(ViewerRequest(current, media, media.indexOfFirst { it.name == e.name }))
+                            }
+                        )
+                    }
+                }
+            }
+
+            FastScrollbar(gridState)
+        }
+    }
+}
+
+
+@Composable
+fun BoxScope.FastScrollbar(state: LazyGridState) {
+
+    val scope = rememberCoroutineScope()
+
+    val density = LocalDensity.current
+
+    val thumbPx = with(density) {
+        56.dp.toPx()
+    }
+
+    var dragging by remember {
+        mutableStateOf(false)
+    }
+
+    var dragFraction by remember {
+        mutableFloatStateOf(0f)
+    }
+
+    val total = state.layoutInfo.totalItemsCount
+    val visibleCount = state.layoutInfo.visibleItemsInfo.size
+
+    if (visibleCount == 0 || total <= visibleCount) return
+
+    val natural = (
+            state.firstVisibleItemIndex.toFloat() /
+                    (total - visibleCount)
+            ).coerceIn(0f, 1f)
+
+    val naturalNow by rememberUpdatedState(natural)
+
+    val visible = dragging || state.isScrollInProgress
+
+    val alpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = 300,
+            delayMillis = if (visible) 0 else 800
+        ),
+        label = "scrollbarAlpha"
+    )
+
+    BoxWithConstraints(
+        Modifier
+            .align(Alignment.CenterEnd)
+            .fillMaxHeight()
+            .width(28.dp)
+    ) {
+
+        val range = (constraints.maxHeight - thumbPx)
+            .coerceAtLeast(1f)
+
+        val fraction = if (dragging) dragFraction else natural
+
+        Box(
+            Modifier
+                .offset {
+                    IntOffset(
+                        0,
+                        (fraction * range).toInt()
+                    )
+                }
+                .width(28.dp)
+                .height(56.dp)
+                .alpha(alpha)
+                .then(
+                    if (alpha > 0.05f) {
+
+                        Modifier.pointerInput(total) {
+
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    dragging = true
+                                    dragFraction = naturalNow
+                                },
+                                onDragEnd = {
+                                    dragging = false
+                                },
+                                onDragCancel = {
+                                    dragging = false
+                                },
+                                onVerticalDrag = { change, amount ->
+
+                                    change.consume()
+
+                                    dragFraction = (
+                                            dragFraction + amount / range
+                                            ).coerceIn(0f, 1f)
+
+                                    scope.launch {
+                                        state.scrollToItem(
+                                            (dragFraction * (total - 1)).toInt()
+                                        )
+                                    }
+                                }
+                            )
+                        }
+
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 3.dp)
+                    .width(6.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color(0xFFBBBBBB))
+            )
+        }
+    }
+}
+
+
+@Composable
+fun FolderTile(
+    dir: File,
+    onClick: () -> Unit
+) {
+
+    // Counts everything inside except hidden files. Loaded only when the tile is on screen.
+    val count by produceState<Int?>(null, dir) {
+
+        value = withContext(Dispatchers.IO) {
+            dir.list()?.count {
+                !it.startsWith(".")
+            }
+        }
+    }
+
+    Column(
+        Modifier
+            .aspectRatio(1f)
+            .background(Color(0xFF2A2A2A))
+            .clickable(onClick = onClick)
+            .padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+
+        Text(
+            "\uD83D\uDCC1",
+            fontSize = 32.sp
+        )
+
+        Text(
+            dir.name,
+            fontSize = 12.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+
+        Text(
+            count?.let { "$it items" } ?: "",
+            fontSize = 11.sp,
+            color = Color.Gray
+        )
+    }
+}
+
+
+@Composable
+fun MediaTile(file: File, isVideo: Boolean, px: Int, paused: Boolean, onClick: () -> Unit) {
+
+    val ctx = LocalContext.current
+
+    val request = remember(file, px) {
+        ImageRequest.Builder(ctx)
+            .data(file)
+            .size(px)
+            .scale(Scale.FILL)
+            .build()
+    }
+
+    // Videos wait 150 ms before loading. Tiles that scroll past quickly never start.
+    var ready by remember(file) {
+        mutableStateOf(!isVideo)
+    }
+
+    if (isVideo) {
+
+        LaunchedEffect(file) {
+            delay(150)
+            ready = true
+        }
+    }
+
+    Box(
+        Modifier
+            .aspectRatio(1f)
+            .background(Color(0xFF1E1E1E))
+            .clickable(onClick = onClick)
+    ) {
+
+        if (ready && !paused) {
+
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (isVideo) {
+
+            Text(
+                "\u25B6",
+                fontSize = 18.sp,
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+            )
+        }
+    }
+}
+
+
+// ---------- Viewer ----------
+
+data class ViewerRequest(
+    val dir: File,
+    val items: List<Entry>,
+    val start: Int
+)
+
+
+@Composable
+fun Viewer(req: ViewerRequest, onClose: () -> Unit) {
+    var playingIdx by remember { mutableStateOf<Int?>(null) }
+    var showBars by remember { mutableStateOf(false) }
+    val pager = rememberPagerState(initialPage = req.start.coerceAtLeast(0)) { req.items.size }
+    val scope = rememberCoroutineScope()
+
+    // Full focus: hide the system bars while the viewer is open.
+    val view = LocalView.current
+    DisposableEffect(Unit) {
+        val window = (view.context as Activity).window
+        val c = WindowCompat.getInsetsController(window, view)
+        c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        c.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose { c.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+
+    BackHandler { if (playingIdx != null) playingIdx = null else onClose() }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(
+            state = pager,
+            modifier = Modifier.fillMaxSize(),
+            beyondViewportPageCount = 1,
+            key = { req.items[it].name }
+        ) { page ->
+            val e = req.items[page]
+            val file = remember(e) { File(req.dir, e.name) }
+            if (e.isVideo) {
+                VideoPage(file, onTap = { showBars = !showBars }, onPlay = { playingIdx = page })
+            } else {
+                ImagePage(file, e.ext, active = page == pager.currentPage, onTap = { showBars = !showBars })
+            }
+        }
+
+        if (showBars) {
+            Row(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .background(Color(0xCC000000))
+                    .displayCutoutPadding()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconBtn(Ic.BACK, onClick = onClose)
+                Text(
+                    req.items[pager.currentPage].name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "${pager.currentPage + 1} / ${req.items.size}",
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+            }
+        }
+
+        playingIdx?.let { idx ->
+            PlayerScreen(
+                file = File(req.dir, req.items[idx].name),
+                hasPrev = prevVideo(req.items, idx) != null,
+                hasNext = nextVideo(req.items, idx) != null,
+                onPrev = {
+                    prevVideo(req.items, idx)?.let {
+                        playingIdx = it
+                        scope.launch { pager.scrollToPage(it) }
+                    }
+                },
+                onNext = {
+                    nextVideo(req.items, idx)?.let {
+                        playingIdx = it
+                        scope.launch { pager.scrollToPage(it) }
+                    }
+                },
+                onClose = { playingIdx = null }
+            )
+        }
+    }
+}
+
+
+@Composable
+fun ImagePage(file: File, ext: String, active: Boolean, onTap: () -> Unit) {
+    val ctx = LocalContext.current
+    val request = remember(file, active) {
+        ImageRequest.Builder(ctx).data(Uri.fromFile(file)).apply {
+            memoryCacheKey(if (active) "anim:${file.path}" else "still:${file.path}")
+            if (ext == "gif" || ext == "webp") {
+                // Only the page on screen animates. Neighbours get a still frame.
+                decoderFactory(
+                    if (active) AnimatedImageDecoder.Factory() else BitmapFactoryDecoder.Factory()
+                )
+            }
+        }.build()
+    }
+    ZoomableAsyncImage(
+        model = request,
+        contentDescription = null,
+        modifier = Modifier.fillMaxSize(),
+        onClick = { onTap() }
+    )
+}
+
+
+@Composable
+fun VideoPage(
+    file: File,
+    onTap: () -> Unit,
+    onPlay: () -> Unit
+) {
+
+    val ctx = LocalContext.current
+
+    val request = remember(file) {
+
+        ImageRequest.Builder(ctx)
+            .data(file)
+            .size(1600)
+            .build()
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = {
+                        onTap()
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        Box(
+            Modifier
+                .size(72.dp)
+                .clip(CircleShape)
+                .background(Color(0x99000000))
+                .clickable(onClick = onPlay),
+            contentAlignment = Alignment.Center
+        ) {
+
+            Text(
+                "\u25B6",
+                fontSize = 30.sp,
+                color = Color.White
+            )
+        }
+    }
+}
+
+
+fun formatTime(ms: Long): String {
+
+    val s = ms / 1000
+
+    return "%d:%02d".format(
+        s / 60,
+        s % 60
+    )
+}
+
+
+@Composable
+fun PlayerScreen(
+    file: File,
+    hasPrev: Boolean,
+    hasNext: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit
+) {
+    val ctx = LocalContext.current
+    var loop by remember { mutableStateOf(false) }
+    val player = remember(file) {
+        ExoPlayer.Builder(ctx).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+            repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            prepare()
+            playWhenReady = true
+        }
+    }
+    DisposableEffect(player) { onDispose { player.release() } }
+
+    var isPlaying by remember { mutableStateOf(true) }
+    var pos by remember { mutableLongStateOf(0L) }
+    var dur by remember { mutableLongStateOf(0L) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var scrubValue by remember { mutableFloatStateOf(0f) }
+
+    DisposableEffect(player) {
+        val l = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
+    }
+    LaunchedEffect(player) {
+        pos = 0L
+        dur = 0L
+        while (true) {
+            if (!scrubbing) pos = player.currentPosition
+            dur = player.duration.coerceAtLeast(0L)
+            delay(250)
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) { detectTapGestures { } } // keeps taps from reaching the viewer below
+    ) {
+        AndroidView(
+            factory = { c ->
+                PlayerView(c).apply { useController = false }
+            },
+            update = { it.player = player },
+            modifier = Modifier.fillMaxSize()
+        )
+        IconBtn(
+            Ic.BACK,
+            onClick = onClose,
+            modifier = Modifier.align(Alignment.TopStart).displayCutoutPadding().padding(4.dp)
+        )
+
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color(0x99000000))
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+        ) {
+            val shown = if (scrubbing) (scrubValue * dur).toLong() else pos
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Slider(
+                    value = if (scrubbing) scrubValue
+                    else if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
+                    onValueChange = { scrubbing = true; scrubValue = it },
+                    onValueChangeFinished = {
+                        player.seekTo((scrubValue * dur).toLong())
+                        pos = (scrubValue * dur).toLong()
+                        scrubbing = false
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "${formatTime(shown)} / ${formatTime(dur)}",
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconBtn(
+                    Ic.LOOP,
+                    onClick = {
+                        loop = !loop
+                        player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    },
+                    tint = if (loop) Color(0xFF8AB4F8) else Color(0xFFAAAAAA)
+                )
+                Spacer(Modifier.width(12.dp))
+                IconBtn(Ic.PREV, onClick = onPrev, enabled = hasPrev)
+                Spacer(Modifier.width(12.dp))
+                IconBtn(
+                    if (isPlaying) Ic.PAUSE else Ic.PLAY,
+                    onClick = {
+                        if (player.playbackState == Player.STATE_ENDED) {
+                            player.seekTo(0)
+                            player.play()
+                        } else if (player.isPlaying) player.pause() else player.play()
+                    },
+                    boxSize = 64,
+                    iconSize = 36
+                )
+                Spacer(Modifier.width(12.dp))
+                IconBtn(Ic.NEXT, onClick = onNext, enabled = hasNext)
+            }
+        }
+    }
+}
+
+
+enum class Ic { PLAY, PAUSE, NEXT, PREV, LOOP, BACK }
+
+fun DrawScope.drawIcon(kind: Ic, color: Color) {
+    val w = size.width
+    val h = size.height
+    when (kind) {
+        Ic.PLAY -> drawPath(Path().apply {
+            moveTo(w * 0.25f, h * 0.15f); lineTo(w * 0.85f, h * 0.5f)
+            lineTo(w * 0.25f, h * 0.85f); close()
+        }, color)
+        Ic.PAUSE -> {
+            drawRect(color, Offset(w * 0.2f, h * 0.15f), Size(w * 0.2f, h * 0.7f))
+            drawRect(color, Offset(w * 0.6f, h * 0.15f), Size(w * 0.2f, h * 0.7f))
+        }
+        Ic.NEXT -> {
+            drawPath(Path().apply {
+                moveTo(w * 0.12f, h * 0.2f); lineTo(w * 0.68f, h * 0.5f)
+                lineTo(w * 0.12f, h * 0.8f); close()
+            }, color)
+            drawRect(color, Offset(w * 0.74f, h * 0.2f), Size(w * 0.14f, h * 0.6f))
+        }
+        Ic.PREV -> {
+            drawPath(Path().apply {
+                moveTo(w * 0.88f, h * 0.2f); lineTo(w * 0.32f, h * 0.5f)
+                lineTo(w * 0.88f, h * 0.8f); close()
+            }, color)
+            drawRect(color, Offset(w * 0.12f, h * 0.2f), Size(w * 0.14f, h * 0.6f))
+        }
+        Ic.LOOP -> {
+            val r = w * 0.35f
+            drawArc(
+                color, startAngle = -60f, sweepAngle = 300f, useCenter = false,
+                topLeft = Offset(w / 2 - r, h / 2 - r), size = Size(r * 2, r * 2),
+                style = Stroke(width = w * 0.1f, cap = StrokeCap.Round)
+            )
+            // arrowhead at the end of the arc (240 degrees)
+            val a = Math.toRadians(240.0)
+            val rx = cos(a).toFloat()
+            val ry = sin(a).toFloat()
+            val px = w / 2 + r * rx
+            val py = h / 2 + r * ry
+            val tx = -ry
+            val ty = rx
+            val s = w * 0.2f
+            drawPath(Path().apply {
+                moveTo(px + tx * s, py + ty * s)
+                lineTo(px + rx * s * 0.9f, py + ry * s * 0.9f)
+                lineTo(px - rx * s * 0.9f, py - ry * s * 0.9f)
+                close()
+            }, color)
+        }
+        Ic.BACK -> {
+            val sw = w * 0.1f
+            drawLine(color, Offset(w * 0.65f, h * 0.15f), Offset(w * 0.3f, h * 0.5f), sw, StrokeCap.Round)
+            drawLine(color, Offset(w * 0.3f, h * 0.5f), Offset(w * 0.65f, h * 0.85f), sw, StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+fun IconBtn(
+    kind: Ic,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = Color.White,
+    enabled: Boolean = true,
+    boxSize: Int = 48,
+    iconSize: Int = 24
+) {
+    Box(
+        modifier
+            .size(boxSize.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        val c = if (enabled) tint else Color(0xFF555555)
+        Canvas(Modifier.size(iconSize.dp)) { drawIcon(kind, c) }
+    }
+}
+
+fun nextVideo(items: List<Entry>, from: Int): Int? =
+    (from + 1 until items.size).firstOrNull { items[it].isVideo }
+
+fun prevVideo(items: List<Entry>, from: Int): Int? =
+    (from - 1 downTo 0).firstOrNull { items[it].isVideo }

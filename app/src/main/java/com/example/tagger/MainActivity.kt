@@ -1,5 +1,8 @@
 package com.example.tagger
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.verticalScroll
 
 import kotlinx.coroutines.sync.withPermit
@@ -610,6 +613,15 @@ fun Browser(
         mutableStateOf(true)
     }
 
+    // Selection lives per folder: it clears when you move to another folder.
+    var selecting by remember(current) {
+        mutableStateOf(false)
+    }
+
+    var selected by remember(current) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+
     var showTagDebug by remember {
         mutableStateOf(false)
     }
@@ -679,6 +691,31 @@ fun Browser(
     // Media-only list, preserving the same order as the displayed grid.
     val media = remember(sorted) {
         sorted.filter { !it.isDir }
+    }
+
+    val selectedNames = remember(media, selected) {
+        media.filter { it.name in selected }.map { it.name }
+    }
+
+    val selectedCount = selectedNames.size
+
+    val allSelected = media.isNotEmpty() && selectedCount == media.size
+
+    fun toggleSelected(name: String) {
+        selected = if (name in selected) selected - name else selected + name
+    }
+
+    // Selects everything from the first to the last selected file, in grid order.
+    fun selectBetween() {
+        val idx = media.indices.filter { media[it].name in selected }
+        if (idx.size < 2) return
+        selected = selected + media.subList(idx.first(), idx.last() + 1).map { it.name }
+    }
+
+    // Back leaves selection mode first (declared after the folder Back, so it wins).
+    BackHandler(enabled = selecting) {
+        selecting = false
+        selected = emptySet()
     }
 
     // After a folder or sort change: restore the saved position, or go to the top.
@@ -761,6 +798,22 @@ fun Browser(
                 vertical = 4.dp
             )
         )
+
+        if (selecting) {
+            SelectionBar(
+                count = selectedCount,
+                allSelected = allSelected,
+                canBetween = selectedCount >= 2,
+                onClose = {
+                    selecting = false
+                    selected = emptySet()
+                },
+                onBetween = { selectBetween() },
+                onToggleAll = {
+                    selected = if (allSelected) emptySet() else media.map { it.name }.toSet()
+                }
+            )
+        }
 
         Row(
             Modifier.padding(horizontal = 12.dp),
@@ -914,7 +967,7 @@ fun Browser(
                             file,
                             reloadKey = reload,
                             onClick = {
-                                goTo(file, false)
+                                if (!selecting) goTo(file, false)
                             }
                         )
 
@@ -924,8 +977,22 @@ fun Browser(
                             file, e.isVideo, thumbPx,
                             paused = viewerOpen && (e.ext == "gif" || e.ext == "webp"),
                             tagCount = repo.activeTagsOf(current, e.name).size,
+                            selecting = selecting,
+                            selected = e.name in selected,
+                            onLongClick = {
+                                if (!selecting) {
+                                    selecting = true
+                                    selected = selected + e.name
+                                } else {
+                                    toggleSelected(e.name)
+                                }
+                            },
                             onClick = {
-                                onOpen(ViewerRequest(current, media, media.indexOfFirst { it.name == e.name }))
+                                if (selecting) {
+                                    toggleSelected(e.name)
+                                } else {
+                                    onOpen(ViewerRequest(current, media, media.indexOfFirst { it.name == e.name }))
+                                }
                             }
                         )
                     }
@@ -933,6 +1000,10 @@ fun Browser(
             }
 
             FastScrollbar(gridState)
+        }
+
+        if (selecting) {
+            SelectionTagSheet(repo, current, selectedNames)
         }
     }
 }
@@ -1171,7 +1242,7 @@ fun FolderTile(
 //}
 
 
-
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaTile(
     file: File,
@@ -1179,6 +1250,9 @@ fun MediaTile(
     px: Int,
     paused: Boolean,
     tagCount: Int,
+    selecting: Boolean,
+    selected: Boolean,
+    onLongClick: () -> Unit,
     onClick: () -> Unit
 ) {
 
@@ -1209,7 +1283,10 @@ fun MediaTile(
         Modifier
             .aspectRatio(1f)
             .background(Color(0xFF1E1E1E))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
 
         if (ready && !paused) {
@@ -1247,6 +1324,33 @@ fun MediaTile(
                     .background(Color(0xAA000000))
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             )
+        }
+
+        if (selected) {
+
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0x663B82F6))
+            )
+        }
+
+        if (selecting) {
+
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) Color(0xFF3B82F6) else Color(0x55000000))
+                    .border(1.5.dp, Color.White, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Text("\u2713", fontSize = 13.sp, color = Color.White)
+                }
+            }
         }
     }
 }
@@ -1589,7 +1693,7 @@ fun PlayerScreen(
 }
 
 
-enum class Ic { PLAY, PAUSE, NEXT, PREV, LOOP, BACK, TAG }
+enum class Ic { PLAY, PAUSE, NEXT, PREV, LOOP, BACK, TAG, CLOSE }
 
 fun DrawScope.drawIcon(kind: Ic, color: Color) {
     val w = size.width
@@ -1659,6 +1763,11 @@ fun DrawScope.drawIcon(kind: Ic, color: Color) {
                 style = Stroke(width = w * 0.09f, join = StrokeJoin.Round)
             )
             drawCircle(color, radius = w * 0.06f, center = Offset(w * 0.32f, h * 0.32f))
+        }
+        Ic.CLOSE -> {
+            val sw = w * 0.1f
+            drawLine(color, Offset(w * 0.25f, h * 0.25f), Offset(w * 0.75f, h * 0.75f), sw, StrokeCap.Round)
+            drawLine(color, Offset(w * 0.75f, h * 0.25f), Offset(w * 0.25f, h * 0.75f), sw, StrokeCap.Round)
         }
     }
 }

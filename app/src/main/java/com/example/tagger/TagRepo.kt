@@ -236,6 +236,18 @@ class TagRepo(val rootDir: File) {
         return ids.mapNotNull { catalog.byId(it) }.filter { !it.deleted }
     }
 
+    /** For the given files: how many of them carry each tag id. Updates the screen on changes. */
+    fun tagCountsFor(dir: File, fileNames: Collection<String>): Map<Int, Int> {
+        version // subscribe
+        val out = HashMap<Int, Int>()
+        val files = folderFiles[dir.path] ?: return out
+        for (n in fileNames) {
+            val ids = files[n] ?: continue
+            for (id in ids) out[id] = (out[id] ?: 0) + 1
+        }
+        return out
+    }
+
     fun isFolderBroken(dir: File): Boolean = dir.path in brokenFolders
 
 
@@ -339,6 +351,55 @@ class TagRepo(val rootDir: File) {
         val updated = if (has) old - tagId else old + tagId
         val newFiles =
             if (updated.isEmpty()) files - fileName else files + (fileName to updated)
+
+        val cat = catalog
+        val isRoot = key == rootDir.path
+        val names = namesFor(newFiles, folderNames[key] ?: emptyMap())
+
+        val err = withContext(Dispatchers.IO) {
+            if (isRoot) TagFiles.writeRoot(dir, RootFile(cat, newFiles))
+            else TagFiles.writeFolder(dir, FolderFile(names, newFiles))
+        }
+        if (err != null) return@withLock "Could not save: $err"
+
+        folderFiles[key] = newFiles
+        if (!isRoot) folderNames[key] = if (newFiles.isEmpty()) emptyMap() else names
+        version++
+        null
+    }
+
+
+    /**
+     * Puts a tag on every one of the files (present = true) or takes it off all of them
+     * (present = false). One save for the whole batch. Returns null on success, or a message.
+     */
+    suspend fun setTagOnFiles(
+        dir: File,
+        fileNames: Collection<String>,
+        tagId: Int,
+        present: Boolean
+    ): String? = lock.withLock {
+        if (rootBroken) return@withLock "Root tag file is damaged. Saving is switched off"
+
+        val key = dir.path
+        if (key in brokenFolders) return@withLock "This folder's tag file is damaged. Saving is switched off here"
+
+        val files = folderFiles[key] ?: return@withLock "This folder's tags are not loaded yet"
+
+        val newFiles = LinkedHashMap<String, List<Int>>(files)
+        var changed = false
+
+        for (n in fileNames) {
+            val old = newFiles[n] ?: emptyList()
+            val has = tagId in old
+            if (has == present) continue
+
+            val updated = if (has) old - tagId else old + tagId
+            if (updated.isEmpty()) newFiles.remove(n) else newFiles[n] = updated
+            changed = true
+        }
+
+        if (!changed) return@withLock null
 
         val cat = catalog
         val isRoot = key == rootDir.path

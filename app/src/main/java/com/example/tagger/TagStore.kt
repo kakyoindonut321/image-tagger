@@ -96,9 +96,11 @@ object TagFiles {
         val cleaned = data.files.filterValues { it.isNotEmpty() }
         if (cleaned.isEmpty()) {
             return try {
-                File(dir, TAGS_FILE).delete()
-                File(dir, TAGS_BAK).delete()
-                File(dir, TAGS_TMP).delete()
+                keepFolderDate(dir) {
+                    File(dir, TAGS_FILE).delete()
+                    File(dir, TAGS_BAK).delete()
+                    File(dir, TAGS_TMP).delete()
+                }
                 null
             } catch (e: Exception) {
                 e.message ?: e.javaClass.simpleName
@@ -241,7 +243,10 @@ private fun folderToJson(f: FolderFile): String {
  * 4. move the temp file over .tags.json
  * If anything fails, the temp file is removed and the old .tags.json is untouched.
  */
-private fun writeSafely(dir: File, text: String, verify: (String) -> Unit): String? {
+private fun writeSafely(dir: File, text: String, verify: (String) -> Unit): String? =
+    keepFolderDate(dir) { writeSafelyInner(dir, text, verify) }
+
+private fun writeSafelyInner(dir: File, text: String, verify: (String) -> Unit): String? {
     val main = File(dir, TAGS_FILE)
     val bak = File(dir, TAGS_BAK)
     val tmp = File(dir, TAGS_TMP)
@@ -364,4 +369,18 @@ fun runTagSelfTest(parent: File): String {
         .append(if (failed == 0) "ALL PASSED" else "$failed PROBLEM(S)")
         .append("\nTested in: ").append(parent.path)
     return log.toString()
+}
+
+/** Runs [block], then puts the folder's modified date back, so saving tags does not change it. Best effort. */
+private fun <T> keepFolderDate(dir: File, block: () -> T): T {
+    val before = dir.lastModified()
+    try {
+        return block()
+    } finally {
+        try {
+            if (before > 0L) dir.setLastModified(before)
+        } catch (e: Exception) {
+            // Some storage refuses this. Nothing is lost, the folder date just moves.
+        }
+    }
 }

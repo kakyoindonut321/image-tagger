@@ -267,7 +267,6 @@ fun loadFolder(dir: File): Listing {
     )
 }
 
-
 /** Folders first, then files. Sort is done in memory so changing it is instant. */
 fun sortEntries(
     list: List<Entry>,
@@ -286,10 +285,16 @@ fun sortEntries(
         SortKey.TYPE -> compareBy<Entry> { it.ext }.then(nameCmp)
     }
 
-    // Folders are always A to Z, except when sorting by name descending.
-    val folderCmp =
-        if (key == SortKey.NAME && !asc) nameCmp.reversed()
-        else nameCmp
+    // Folders: by name when sorting by name, by their own modified date when sorting by date.
+    // Size and type have no meaning for a folder, so they stay A to Z.
+    val folderCmp: Comparator<Entry> = when (key) {
+        SortKey.NAME -> if (asc) nameCmp else nameCmp.reversed()
+        SortKey.DATE -> {
+            val byDate = compareBy<Entry> { it.modified }.then(nameCmp)
+            if (asc) byDate else byDate.reversed()
+        }
+        else -> nameCmp
+    }
 
     val folders = list
         .filter { it.isDir }
@@ -301,6 +306,41 @@ fun sortEntries(
 
     return folders + files
 }
+
+//
+///** Folders first, then files. Sort is done in memory so changing it is instant. */
+//fun sortEntries(
+//    list: List<Entry>,
+//    key: SortKey,
+//    asc: Boolean
+//): List<Entry> {
+//
+//    val nameCmp = Comparator<Entry> { a, b ->
+//        a.name.compareTo(b.name, ignoreCase = true)
+//    }
+//
+//    val fileCmp: Comparator<Entry> = when (key) {
+//        SortKey.NAME -> nameCmp
+//        SortKey.DATE -> compareBy<Entry> { it.modified }.then(nameCmp)
+//        SortKey.SIZE -> compareBy<Entry> { it.size }.then(nameCmp)
+//        SortKey.TYPE -> compareBy<Entry> { it.ext }.then(nameCmp)
+//    }
+//
+//    // Folders are always A to Z, except when sorting by name descending.
+//    val folderCmp =
+//        if (key == SortKey.NAME && !asc) nameCmp.reversed()
+//        else nameCmp
+//
+//    val folders = list
+//        .filter { it.isDir }
+//        .sortedWith(folderCmp)
+//
+//    val files = list
+//        .filter { !it.isDir }
+//        .sortedWith(if (asc) fileCmp else fileCmp.reversed())
+//
+//    return folders + files
+//}
 
 
 // ---------- Screens ----------
@@ -1547,11 +1587,13 @@ fun VideoPage(
             contentAlignment = Alignment.Center
         ) {
 
-            Text(
-                "\u25B6",
-                fontSize = 30.sp,
-                color = Color.White
-            )
+            Canvas(
+                Modifier
+                    .size(36.dp)
+                    .offset(x = 2.dp, y = 0.dp)
+            ) {
+                drawIcon(Ic.PLAY, Color.White)
+            }
         }
     }
 }

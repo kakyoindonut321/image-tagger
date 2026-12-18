@@ -192,7 +192,7 @@ fun AllTagsChip(
     ) {
         Text(name, fontSize = 13.sp, color = Color.White)
         Text("  $folderCount", fontSize = 12.sp, color = Color(0xFF9AA0A6))
-        if (full) Text("  \u2713", fontSize = 13.sp, color = Color.White)
+//        if (full) Text("  \u2713", fontSize = 13.sp, color = Color.White)
         if (partial) Text("  $targetCount/$total", fontSize = 12.sp, color = Color(0xFF8AB4F8))
     }
 }

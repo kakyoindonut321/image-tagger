@@ -1,0 +1,3 @@
+raised issue: folders must be sortable by date
+
+graphic for video player

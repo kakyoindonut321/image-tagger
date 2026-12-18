@@ -666,6 +666,31 @@ fun Browser(
         mutableStateOf(false)
     }
 
+    var showQueryTest by remember {
+        mutableStateOf(false)
+    }
+
+    var showWalk by remember {
+        mutableStateOf(false)
+    }
+
+    // Filter (session only). Lives here, above `current`, so it stays while you change folders.
+    var filterText by remember {
+        mutableStateOf("")
+    }
+
+    // The last query that had no errors. This is what actually filters the grid.
+    var activeQuery by remember {
+        mutableStateOf(ParsedQuery(emptyList(), emptyList()))
+    }
+
+    fun onFilterChange(t: String) {
+        val text = t.lowercase()
+        filterText = text
+        val p = parseQuery(text)
+        if (!p.hasErrors) activeQuery = p
+    }
+
 //    val scope = rememberCoroutineScope()
 
 //    var testReport by remember {
@@ -728,9 +753,37 @@ fun Browser(
         sortEntries(listing.entries, sortKey, ascending)
     }
 
-    // Media-only list, preserving the same order as the displayed grid.
-    val media = remember(sorted) {
+    // All media files of the folder, in grid order (before filtering).
+    val allMedia = remember(sorted) {
         sorted.filter { !it.isDir }
+    }
+
+    val tagFiles = repo.filesWithTags(current)
+
+    // Files per tag in this folder, for the filter's suggestion dropdown.
+    val folderCounts = remember(repo.version, current) {
+        repo.tagCounts(current)
+    }
+
+    val filterActive = !activeQuery.isEmpty
+
+    val filterErrors = remember(filterText) {
+        parseQuery(filterText).errors
+    }
+
+    val compiledQuery = remember(activeQuery, repo.catalog) {
+        compileQuery(activeQuery, repo.catalog)
+    }
+
+    // The media list that the viewer, Select all and Between use. Follows the filter.
+    val media = remember(allMedia, compiledQuery, tagFiles, filterActive) {
+        if (!filterActive) allMedia
+        else allMedia.filter { compiledQuery.matches(tagFiles[it.name] ?: emptyList()) }
+    }
+
+    // What the grid shows: folders (never filtered) first, then the matching files.
+    val shown = remember(sorted, media, filterActive) {
+        if (!filterActive) sorted else sorted.filter { it.isDir } + media
     }
 
     val selectedNames = remember(media, selected) {
@@ -756,6 +809,12 @@ fun Browser(
     BackHandler(enabled = selecting) {
         selecting = false
         selected = emptySet()
+    }
+
+    // After a folder or sort change: restore the saved position, or go to the top.
+    // A new filter always starts at the top.
+    LaunchedEffect(activeQuery) {
+        if (!loading) gridState.scrollToItem(0)
     }
 
     // After a folder or sort change: restore the saved position, or go to the top.
@@ -830,7 +889,8 @@ fun Browser(
         }
 
         Text(
-            "${sorted.size} items | ${sortKey.label} ${if (ascending) "ascending" else "descending"}" +
+            (if (filterActive) "${media.size} of ${allMedia.size} files shown" else "${sorted.size} items") +
+                    " | ${sortKey.label} ${if (ascending) "ascending" else "descending"}" +
                     " | ${listing.stats}",
             fontSize = 12.sp,
             modifier = Modifier.padding(
@@ -856,7 +916,9 @@ fun Browser(
         }
 
         Row(
-            Modifier.padding(horizontal = 12.dp),
+            Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
 
@@ -880,6 +942,14 @@ fun Browser(
             OutlinedButton(onClick = { showTagDebug = true }) {
                 Text("Tags")
             }
+
+            OutlinedButton(onClick = { showWalk = true }) {
+                Text("Walk")
+            }
+
+//            OutlinedButton(onClick = { showQueryTest = true }) {
+//                Text("Q")
+//            }
 
 //            OutlinedButton(onClick = {
 //                scope.launch {
@@ -976,6 +1046,22 @@ fun Browser(
             TagDebugDialog(repo, current, media) { showTagDebug = false }
         }
 
+        if (showQueryTest) {
+            QueryTestDialog(repo, current, media) { showQueryTest = false }
+        }
+
+        if (showWalk) {
+            WalkTestDialog(current) { showWalk = false }
+        }
+
+        FilterBar(
+            text = filterText,
+            errors = filterErrors,
+            catalog = repo.catalog,
+            counts = folderCounts,
+            onChange = { onFilterChange(it) }
+        )
+
         HorizontalDivider(
             Modifier.padding(top = 6.dp)
         )
@@ -992,7 +1078,7 @@ fun Browser(
             ) {
 
                 items(
-                    sorted,
+                    shown,
                     key = { it.name },
                     contentType = { if (it.isDir) 0 else 1 }
                 ) { e ->
@@ -1040,6 +1126,14 @@ fun Browser(
             }
 
             FastScrollbar(gridState)
+
+            if (filterActive && shown.isEmpty()) {
+                Text(
+                    "No files match",
+                    color = Color.Gray,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 32.dp)
+                )
+            }
         }
 
         if (selecting) {

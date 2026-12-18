@@ -248,8 +248,19 @@ class TagRepo(val rootDir: File) {
         return out
     }
 
-    fun isFolderBroken(dir: File): Boolean = dir.path in brokenFolders
+//    fun isFolderBroken(dir: File): Boolean = dir.path in brokenFolders
 
+    /**
+     * Every tagged file of a folder: file name -> raw tag ids (may include deleted or
+     * unknown ids). Updates the screen on changes. The map is never modified after it is
+     * handed out (every change builds a new one), so reading it elsewhere is safe.
+     */
+    fun filesWithTags(dir: File): Map<String, List<Int>> {
+        version // subscribe
+        return folderFiles[dir.path] ?: emptyMap()
+    }
+
+    fun isFolderBroken(dir: File): Boolean = dir.path in brokenFolders
 
     // ---------- Changing tags ----------
 

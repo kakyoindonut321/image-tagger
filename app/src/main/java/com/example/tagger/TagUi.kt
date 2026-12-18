@@ -386,7 +386,7 @@ fun ViewerTagSheet(
     var message by remember(fileName) { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf(false) }
 
-    val applied = repo.activeTagsOf(dir, fileName)
+    val applied = repo.activeTagsOfRel(dir, fileName)   // fileName is a rel path (see Entry.rel)
     val appliedIds = applied.map { it.id }.toSet()
 
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.55f).dp
@@ -439,7 +439,7 @@ fun ViewerTagSheet(
                     total = 1
                 ) { t ->
                     scope.launch {
-                        message = repo.toggleTag(dir, fileName, t.id)
+                        message = repo.toggleTagRel(dir, fileName, t.id)
                     }
                 }
             } else if (applied.isEmpty()) {
@@ -459,7 +459,7 @@ fun ViewerTagSheet(
                     applied.forEach { t ->
                         TagChip(t.name) {
                             scope.launch {
-                                message = repo.toggleTag(dir, fileName, t.id, only = false)
+                                message = repo.toggleTagRel(dir, fileName, t.id, only = false)
                             }
                         }
                     }
@@ -477,7 +477,7 @@ fun ViewerTagSheet(
             excludeIds = appliedIds,
             resetKey = fileName
         ) { id ->
-            repo.toggleTag(dir, fileName, id, only = true)
+            repo.toggleTagRel(dir, fileName, id, only = true)
         }
     }
 }
@@ -537,7 +537,7 @@ fun SelectionTagSheet(
 
     val total = names.size
 
-    val counts = remember(repo.version, dir, names) { repo.tagCountsFor(dir, names) }
+    val counts = remember(repo.version, dir, names) { repo.tagCountsForRel(dir, names) }
 
     val shown = repo.catalog.active
         .filter { (counts[it.id] ?: 0) > 0 }
@@ -552,7 +552,7 @@ fun SelectionTagSheet(
         val c = counts[t.id] ?: 0
         scope.launch {
             // On all -> remove from all. On some or none -> put on all.
-            message = repo.setTagOnFiles(dir, names, t.id, present = c < total)
+            message = repo.setTagOnRels(dir, names, t.id, present = c < total)
         }
     }
 
@@ -640,7 +640,7 @@ fun SelectionTagSheet(
                 excludeIds = fullIds,
                 resetKey = dir.path
             ) { id ->
-                repo.setTagOnFiles(dir, names, id, present = true)
+                repo.setTagOnRels(dir, names, id, present = true)
             }
         }
     }

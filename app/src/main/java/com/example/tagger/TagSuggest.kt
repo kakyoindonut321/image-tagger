@@ -54,7 +54,7 @@ fun suggestFor(
     text: String,
     cursor: Int,
     catalog: TagCatalog,
-    counts: Map<Int, Int>,
+    counts: Map<Int, Int>?,   // null = do not show counts
     max: Int
 ): SuggestionSet? {
     val c = cursor.coerceIn(0, text.length)
@@ -70,7 +70,7 @@ fun suggestFor(
     for (t in catalog.tags) {
         if (t.deleted || t.name in used) continue
         if (!t.name.contains(typed)) continue
-        found.add(Suggestion(t.name, counts[t.id] ?: 0))
+        found.add(Suggestion(t.name, if (counts == null) null else (counts[t.id] ?: 0)))
     }
     if (UNTAGGED !in used && UNTAGGED.contains(typed)) {
         found.add(Suggestion(UNTAGGED, null))

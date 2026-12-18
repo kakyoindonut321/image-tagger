@@ -91,7 +91,7 @@ fun FilterBar(
     text: String,
     errors: List<String>,
     catalog: TagCatalog,
-    counts: Map<Int, Int>,
+    counts: Map<Int, Int>?,
     onChange: (String) -> Unit
 ) {
     val focus = LocalFocusManager.current

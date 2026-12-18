@@ -190,7 +190,10 @@ data class Entry(
     val isVideo: Boolean,
     val ext: String,
     val size: Long,
-    val modified: Long
+    val modified: Long,
+    // Path from the folder being browsed, e.g. "trip/day2/001.jpg". For files directly in
+    // the folder it is just the name. It is the unique identity of an entry.
+    val rel: String = name
 )
 
 
@@ -691,6 +694,11 @@ fun Browser(
         if (!p.hasErrors) activeQuery = p
     }
 
+    // Include-subfolders mode. All three reset when you move to another folder.
+    var subMode by remember(current) { mutableStateOf(false) }
+    var subAsk by remember(current) { mutableStateOf(false) }   // warning dialog open
+    var scan by remember(current) { mutableStateOf(ScanState.EMPTY) }
+
 //    val scope = rememberCoroutineScope()
 
 //    var testReport by remember {
@@ -749,6 +757,18 @@ fun Browser(
         if (reload > 0) repo.openFolder(current, force = true)
     }
 
+    // Subfolder scan. Starts only after the person confirmed (subMode). It is cancelled
+    // automatically when the mode is switched off, the folder changes, or Reload runs
+    // (Reload rescans).
+    LaunchedEffect(current, subMode, reload) {
+        if (!subMode) {
+            scan = ScanState.EMPTY
+            return@LaunchedEffect
+        }
+        scan = ScanState(emptyList(), 0, 0, false)
+        scanSubfolders(current, repo) { scan = it }
+    }
+
     val sorted = remember(listing, sortKey, ascending) {
         sortEntries(listing.entries, sortKey, ascending)
     }
@@ -775,19 +795,44 @@ fun Browser(
         compileQuery(activeQuery, repo.catalog)
     }
 
+    // Subfolder results are used only while the mode is on AND a filter is active.
+    val subActive = subMode && filterActive
+
+    val subMedia = remember(subActive, scan, compiledQuery, repo.version, sortKey, ascending) {
+        if (!subActive) emptyList()
+        else sortEntries(matchScanned(scan.folders, repo, compiledQuery), sortKey, ascending)
+    }
+
     // The media list that the viewer, Select all and Between use. Follows the filter.
-    val media = remember(allMedia, compiledQuery, tagFiles, filterActive) {
-        if (!filterActive) allMedia
-        else allMedia.filter { compiledQuery.matches(tagFiles[it.name] ?: emptyList()) }
+    val media = remember(allMedia, compiledQuery, tagFiles, filterActive, subActive, subMedia) {
+        when {
+            subActive -> subMedia
+            !filterActive -> allMedia
+            else -> allMedia.filter { compiledQuery.matches(tagFiles[it.name] ?: emptyList()) }
+        }
     }
 
-    // What the grid shows: folders (never filtered) first, then the matching files.
-    val shown = remember(sorted, media, filterActive) {
-        if (!filterActive) sorted else sorted.filter { it.isDir } + media
+    // What the grid shows. With subfolders: only the matching files. Otherwise folders
+    // (never filtered) first, then the matching files.
+    val shown = remember(sorted, media, filterActive, subActive) {
+        when {
+            subActive -> media
+            !filterActive -> sorted
+            else -> sorted.filter { it.isDir } + media
+        }
     }
 
+    val hasSubfolders = remember(listing) { listing.entries.any { it.isDir } }
+
+    val scanText = when {
+        !subMode -> ""
+        scan.done -> " | scanned ${scan.fileCount} files in ${scan.folderCount} folders"
+        else -> " | scanning... ${scan.fileCount} files in ${scan.folderCount} folders"
+    }
+
+    // (still called selectedNames because the tag sheet uses it; the values are rel paths now)
     val selectedNames = remember(media, selected) {
-        media.filter { it.name in selected }.map { it.name }
+        media.filter { it.rel in selected }.map { it.rel }
     }
 
     val selectedCount = selectedNames.size
@@ -800,9 +845,9 @@ fun Browser(
 
     // Selects everything from the first to the last selected file, in grid order.
     fun selectBetween() {
-        val idx = media.indices.filter { media[it].name in selected }
+        val idx = media.indices.filter { media[it].rel in selected }
         if (idx.size < 2) return
-        selected = selected + media.subList(idx.first(), idx.last() + 1).map { it.name }
+        selected = selected + media.subList(idx.first(), idx.last() + 1).map { it.rel }
     }
 
     // Back leaves selection mode first (declared after the folder Back, so it wins).
@@ -813,7 +858,7 @@ fun Browser(
 
     // After a folder or sort change: restore the saved position, or go to the top.
     // A new filter always starts at the top.
-    LaunchedEffect(activeQuery) {
+    LaunchedEffect(activeQuery, subActive) {
         if (!loading) gridState.scrollToItem(0)
     }
 
@@ -889,7 +934,11 @@ fun Browser(
         }
 
         Text(
-            (if (filterActive) "${media.size} of ${allMedia.size} files shown" else "${sorted.size} items") +
+            (when {
+                subActive -> "${media.size} of ${scan.fileCount} files shown (with subfolders)"
+                filterActive -> "${media.size} of ${allMedia.size} files shown"
+                else -> "${sorted.size} items"
+            }) + scanText +
                     " | ${sortKey.label} ${if (ascending) "ascending" else "descending"}" +
                     " | ${listing.stats}",
             fontSize = 12.sp,
@@ -910,7 +959,7 @@ fun Browser(
                 },
                 onBetween = { selectBetween() },
                 onToggleAll = {
-                    selected = if (allSelected) emptySet() else media.map { it.name }.toSet()
+                    selected = if (allSelected) emptySet() else media.map { it.rel }.toSet()
                 }
             )
         }
@@ -1054,13 +1103,33 @@ fun Browser(
             WalkTestDialog(current) { showWalk = false }
         }
 
-        FilterBar(
-            text = filterText,
-            errors = filterErrors,
-            catalog = repo.catalog,
-            counts = folderCounts,
-            onChange = { onFilterChange(it) }
-        )
+        if (subAsk) {
+            SubfoldersDialog(
+                turningOn = !subMode,
+                onConfirm = {
+                    subAsk = false
+                    subMode = !subMode
+                },
+                onCancel = { subAsk = false }
+            )
+        }
+
+        Row(verticalAlignment = Alignment.Top) {
+            Box(Modifier.weight(1f)) {
+                FilterBar(
+                    text = filterText,
+                    errors = filterErrors,
+                    catalog = repo.catalog,
+                    counts = if (subMode) null else folderCounts,
+                    onChange = { onFilterChange(it) }
+                )
+            }
+
+            // Only folders that have subfolders get the switch.
+            if (hasSubfolders || subMode) {
+                SubfoldersSwitch(checked = subMode, onClick = { subAsk = true })
+            }
+        }
 
         HorizontalDivider(
             Modifier.padding(top = 6.dp)
@@ -1079,12 +1148,12 @@ fun Browser(
 
                 items(
                     shown,
-                    key = { it.name },
+                    key = { it.rel },
                     contentType = { if (it.isDir) 0 else 1 }
                 ) { e ->
 
-                    val file = remember(current, e.name) {
-                        File(current, e.name)
+                    val file = remember(current, e.rel) {
+                        File(current, e.rel)
                     }
 
                     if (e.isDir) {
@@ -1102,22 +1171,23 @@ fun Browser(
                         MediaTile(
                             file, e.isVideo, thumbPx,
                             paused = viewerOpen && (e.ext == "gif" || e.ext == "webp"),
-                            tagCount = repo.activeTagsOf(current, e.name).size,
+                            tagCount = repo.activeTagsOfRel(current, e.rel).size,
+                            folderLabel = if (subActive) parentLabel(e.rel) else null,
                             selecting = selecting,
-                            selected = e.name in selected,
+                            selected = e.rel in selected,
                             onLongClick = {
                                 if (!selecting) {
                                     selecting = true
-                                    selected = selected + e.name
+                                    selected = selected + e.rel
                                 } else {
-                                    toggleSelected(e.name)
+                                    toggleSelected(e.rel)
                                 }
                             },
                             onClick = {
                                 if (selecting) {
-                                    toggleSelected(e.name)
+                                    toggleSelected(e.rel)
                                 } else {
-                                    onOpen(ViewerRequest(current, media, media.indexOfFirst { it.name == e.name }))
+                                    onOpen(ViewerRequest(current, media, media.indexOfFirst { it.rel == e.rel }))
                                 }
                             }
                         )
@@ -1387,7 +1457,8 @@ fun MediaTile(
     selecting: Boolean,
     selected: Boolean,
     onLongClick: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    folderLabel: String? = null
 ) {
 
     val ctx = LocalContext.current
@@ -1443,6 +1514,28 @@ fun MediaTile(
                     .align(Alignment.BottomStart)
                     .padding(6.dp)
             )
+        }
+
+        if (folderLabel != null) {
+            Row(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .padding(start = if (selecting) 34.dp else 4.dp, end = 4.dp, top = 4.dp)
+            ) {
+                Text(
+                    folderLabel,
+                    fontSize = 10.sp,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0x66000000))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
         }
 
         if (tagCount > 0) {
@@ -1535,10 +1628,10 @@ fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
                     state = pager,
                     modifier = Modifier.fillMaxSize(),
                     beyondViewportPageCount = 1,
-                    key = { req.items[it].name }
+                    key = { req.items[it].rel }
                 ) { page ->
                     val e = req.items[page]
-                    val file = remember(e) { File(req.dir, e.name) }
+                    val file = remember(e) { File(req.dir, e.rel) }
                     if (e.isVideo) {
                         VideoPage(file, onTap = { showBars = !showBars }, onPlay = { playingIdx = page })
                     } else {
@@ -1557,13 +1650,25 @@ fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconBtn(Ic.BACK, onClick = onClose)
-                        Text(
-                            req.items[pager.currentPage].name,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontSize = 14.sp,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Column(Modifier.weight(1f)) {
+                            val item = req.items[pager.currentPage]
+                            Text(
+                                item.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 14.sp
+                            )
+                            // Files from subfolders also show where they are, e.g. "trip/day2".
+                            if (item.rel.contains('/')) {
+                                Text(
+                                    item.rel.substringBeforeLast('/'),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 11.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                        }
                         IconBtn(
                             Ic.TAG,
                             onClick = { showTags = !showTags },
@@ -1582,7 +1687,7 @@ fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
                 ViewerTagSheet(
                     repo = repo,
                     dir = req.dir,
-                    fileName = req.items[pager.currentPage].name,
+                    fileName = req.items[pager.currentPage].rel,
                     onClose = { showTags = false }
                 )
             }
@@ -1590,7 +1695,7 @@ fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
 
         playingIdx?.let { idx ->
             PlayerScreen(
-                file = File(req.dir, req.items[idx].name),
+                file = File(req.dir, req.items[idx].rel),
                 hasPrev = prevVideo(req.items, idx) != null,
                 hasNext = nextVideo(req.items, idx) != null,
                 onPrev = {

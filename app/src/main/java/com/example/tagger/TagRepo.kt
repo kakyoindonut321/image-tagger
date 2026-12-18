@@ -248,8 +248,6 @@ class TagRepo(val rootDir: File) {
         return out
     }
 
-//    fun isFolderBroken(dir: File): Boolean = dir.path in brokenFolders
-
     /**
      * Every tagged file of a folder: file name -> raw tag ids (may include deleted or
      * unknown ids). Updates the screen on changes. The map is never modified after it is
@@ -261,6 +259,70 @@ class TagRepo(val rootDir: File) {
     }
 
     fun isFolderBroken(dir: File): Boolean = dir.path in brokenFolders
+
+
+    // ---------- Files named by a path relative to a base folder ----------
+    // Used when the grid shows files from several folders (include subfolders).
+    // A "rel" is like "trip/day2/001.jpg", measured from [base]. For a file directly in
+    // [base] it is just the file name, so these behave like the plain calls above.
+    // A subfolder's tags are only known after openFolder() was called for it.
+
+    fun tagsOfRel(base: File, rel: String): List<Int> {
+        version // subscribe
+        val f = File(base, rel)
+        val parent = f.parent ?: return emptyList()
+        return folderFiles[parent]?.get(f.name) ?: emptyList()
+    }
+
+    fun activeTagsOfRel(base: File, rel: String): List<Tag> {
+        val ids = tagsOfRel(base, rel)
+        return ids.mapNotNull { catalog.byId(it) }.filter { !it.deleted }
+    }
+
+    /** For the given files (rel paths): how many of them carry each tag id. */
+    fun tagCountsForRel(base: File, rels: Collection<String>): Map<Int, Int> {
+        version // subscribe
+        val out = HashMap<Int, Int>()
+        for (r in rels) {
+            val f = File(base, r)
+            val parent = f.parent ?: continue
+            val ids = folderFiles[parent]?.get(f.name) ?: continue
+            for (id in ids) out[id] = (out[id] ?: 0) + 1
+        }
+        return out
+    }
+
+    /** Like toggleTag, for one file named by a rel path. */
+    suspend fun toggleTagRel(base: File, rel: String, tagId: Int, only: Boolean? = null): String? {
+        val f = File(base, rel)
+        val parent = f.parentFile ?: return "Cannot find this file's folder"
+        return toggleTag(parent, f.name, tagId, only)
+    }
+
+    /**
+     * Like setTagOnFiles, for files named by rel paths. The files are grouped by folder and
+     * each folder is saved once. Returns null on success, or the first error message.
+     */
+    suspend fun setTagOnRels(
+        base: File,
+        rels: Collection<String>,
+        tagId: Int,
+        present: Boolean
+    ): String? {
+        val groups = LinkedHashMap<File, MutableList<String>>()
+        for (r in rels) {
+            val f = File(base, r)
+            val parent = f.parentFile ?: continue
+            groups.getOrPut(parent) { ArrayList() }.add(f.name)
+        }
+
+        var firstError: String? = null
+        for ((dir, names) in groups) {
+            val err = setTagOnFiles(dir, names, tagId, present)
+            if (err != null && firstError == null) firstError = err
+        }
+        return firstError
+    }
 
     // ---------- Changing tags ----------
 

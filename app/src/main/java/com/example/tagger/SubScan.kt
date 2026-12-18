@@ -1,18 +1,25 @@
 package com.example.tagger
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -108,19 +115,41 @@ fun parentLabel(rel: String): String? {
 
 // ---------- UI ----------
 
-/** The small checkbox next to the filter field. Tapping it never changes anything by itself. */
+/**
+ * The switch next to the filter field: a small square with a folder-tree icon.
+ * Blue when the mode is on. Tapping it never changes anything by itself (a warning comes first).
+ */
 @Composable
 fun SubfoldersSwitch(checked: Boolean, onClick: () -> Unit) {
-    Row(
+    val fg = if (checked) Color.White else Color(0xFF9AA0A6)
+
+    Box(
         Modifier
-            .padding(top = 2.dp)
-            .height(40.dp)
-            .clickable(onClick = onClick)
-            .padding(start = 2.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(top = 2.dp, end = 12.dp)
+            .size(40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (checked) Color(0xFF3B82F6) else Color(0xFF2A2A2A))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Checkbox(checked = checked, onCheckedChange = null)
-        Text("Subfolders", fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp))
+        Canvas(Modifier.size(22.dp)) {
+            val w = size.width
+            val h = size.height
+            val line = 1.6.dp.toPx()
+            val r = CornerRadius(1.5.dp.toPx())
+
+            fun node(l: Float, t: Float, rt: Float, b: Float) =
+                drawRoundRect(fg, Offset(l * w, t * h), Size((rt - l) * w, (b - t) * h), r)
+
+            node(0.02f, 0.04f, 0.48f, 0.30f)   // parent folder
+            node(0.50f, 0.42f, 0.98f, 0.64f)   // child folder 1
+            node(0.50f, 0.74f, 0.98f, 0.96f)   // child folder 2
+
+            // The branch: down from the parent, then across to each child.
+            drawLine(fg, Offset(0.18f * w, 0.30f * h), Offset(0.18f * w, 0.85f * h), line, StrokeCap.Round)
+            drawLine(fg, Offset(0.18f * w, 0.53f * h), Offset(0.50f * w, 0.53f * h), line, StrokeCap.Round)
+            drawLine(fg, Offset(0.18f * w, 0.85f * h), Offset(0.50f * w, 0.85f * h), line, StrokeCap.Round)
+        }
     }
 }
 
@@ -131,18 +160,6 @@ fun SubfoldersDialog(turningOn: Boolean, onConfirm: () -> Unit, onCancel: () -> 
         onDismissRequest = onCancel,
         title = {
             Text(if (turningOn) "Search inside subfolders?" else "Turn off subfolder search?")
-        },
-        text = {
-            Text(
-                if (turningOn) {
-                    "This scans every folder inside this one. A big folder tree can take a long " +
-                            "time (roughly 1 second per 2,000 files). Filter results will then " +
-                            "include files from all subfolders.\n\nThe mode turns itself off when " +
-                            "you leave this folder."
-                } else {
-                    "The grid goes back to showing only this folder."
-                }
-            )
         },
         confirmButton = {
             TextButton(onClick = onConfirm) { Text(if (turningOn) "Start scan" else "Turn off") }

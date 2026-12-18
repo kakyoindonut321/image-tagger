@@ -677,14 +677,44 @@ fun Browser(
         mutableStateOf(false)
     }
 
-    // Filter (session only). Lives here, above `current`, so it stays while you change folders.
-    var filterText by remember {
+    // Filter (session only). It resets whenever you enter or leave a folder.
+    var filterText by remember(current) {
         mutableStateOf("")
     }
 
     // The last query that had no errors. This is what actually filters the grid.
-    var activeQuery by remember {
+    var activeQuery by remember(current) {
         mutableStateOf(ParsedQuery(emptyList(), emptyList()))
+    }
+
+    // Drop the field's focus (and so the keyboard and dropdown) when the folder changes
+    // and when the viewer opens on top of this screen.
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+
+    LaunchedEffect(current) {
+        focusManager.clearFocus()
+    }
+
+    LaunchedEffect(viewerOpen) {
+        if (viewerOpen) focusManager.clearFocus()
+    }
+
+    // Pull down at the top of the grid to reload (replaces the Reload button).
+    var refreshing by remember { mutableStateOf(false) }
+
+    fun reloadNow() {
+        FolderCounts.clear()
+        pendingRestore = intArrayOf(
+            gridState.firstVisibleItemIndex,
+            gridState.firstVisibleItemScrollOffset
+        )
+        refreshing = true
+        reload++
+    }
+
+    // The spinner stops when the folder has finished loading.
+    LaunchedEffect(loading) {
+        if (!loading) refreshing = false
     }
 
     fun onFilterChange(t: String) {
@@ -975,18 +1005,18 @@ fun Browser(
                 Text("Root")
             }
 
-            OutlinedButton(onClick = {
-                FolderCounts.clear()
-                pendingRestore = intArrayOf(
-                    gridState.firstVisibleItemIndex,
-                    gridState.firstVisibleItemScrollOffset
-                )
-
-                reload++
-
-            }) {
-                Text("Reload")
-            }
+//            OutlinedButton(onClick = {
+//                FolderCounts.clear()
+//                pendingRestore = intArrayOf(
+//                    gridState.firstVisibleItemIndex,
+//                    gridState.firstVisibleItemScrollOffset
+//                )
+//
+//                reload++
+//
+//            }) {
+//                Text("Reload")
+//            }
 
             OutlinedButton(onClick = { showTagDebug = true }) {
                 Text("Tags")
@@ -1037,7 +1067,7 @@ fun Browser(
                                 )
                             },
                             onClick = {
-                                onSort(k, ascending)
+                                onSort(k, if (k == sortKey) ascending else k == SortKey.NAME)
                                 sortMenu = false
                             }
                         )
@@ -1135,7 +1165,11 @@ fun Browser(
             Modifier.padding(top = 6.dp)
         )
 
-        Box(Modifier.weight(1f)) {
+        PullReload(
+            refreshing = refreshing,
+            onRefresh = { reloadNow() },
+            modifier = Modifier.weight(1f)
+        ) {
 
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(110.dp),
@@ -1595,7 +1629,7 @@ data class ViewerRequest(
 @Composable
 fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
     var playingIdx by remember { mutableStateOf<Int?>(null) }
-    var showBars by remember { mutableStateOf(false) }
+    var showBars by remember { mutableStateOf(true) }
     var showTags by remember { mutableStateOf(false) }
     val pager = rememberPagerState(initialPage = req.start.coerceAtLeast(0)) { req.items.size }
     val scope = rememberCoroutineScope()

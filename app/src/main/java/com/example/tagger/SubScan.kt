@@ -126,16 +126,16 @@ fun SubfoldersSwitch(checked: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .padding(top = 2.dp, end = 12.dp)
-            .size(40.dp)
+            .size(COMPACT_FIELD_HEIGHT)
             .clip(RoundedCornerShape(8.dp))
             .background(if (checked) Color(0xFF3B82F6) else Color(0xFF2A2A2A))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(Modifier.size(22.dp)) {
+        Canvas(Modifier.size(20.dp)) {
             val w = size.width
             val h = size.height
-            val line = 1.6.dp.toPx()
+            val line = 1.5.dp.toPx()
             val r = CornerRadius(1.5.dp.toPx())
 
             fun node(l: Float, t: Float, rt: Float, b: Float) =

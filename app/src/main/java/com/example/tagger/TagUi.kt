@@ -2,15 +2,14 @@ package com.example.tagger
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -21,9 +20,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 // =====================================================================
-// Real tagging screens (milestone 6). This file grows stage by stage.
+// Real tagging screens. This file grows stage by stage.
 //   TagChip / MixedTagChip   the pills showing tags
 //   TagSearch                the search + create field, shared by both sheets
 //   ViewerTagSheet           the sheet under the image in the viewer
@@ -40,20 +40,23 @@ import java.io.File
 //   AllTagsPanel             the full list of tags, opened from either sheet
 // =====================================================================
 
+/** Height of the compact text fields (tag search now; filter field and subfolder switch next). */
+val COMPACT_FIELD_HEIGHT = 34.dp
+
 
 /** A pill showing a tag name with a small x. Tapping it calls onClick. */
 @Composable
 fun TagChip(name: String, onClick: () -> Unit) {
     Row(
         Modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFF2F4F7F))
             .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 10.dp, end = 7.dp, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(name, fontSize = 13.sp, color = Color.White)
-        Text("  \u00D7", fontSize = 14.sp, color = Color(0xFFBBBBBB))
+        Text(name, fontSize = 12.sp, color = Color.White)
+        Text("  \u00D7", fontSize = 13.sp, color = Color(0xFFBBBBBB))
     }
 }
 
@@ -68,14 +71,14 @@ fun MixedTagChip(name: String, count: Int, total: Int, onClick: () -> Unit) {
 
     Row(
         Modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (partial) Color(0xFF26354A) else Color(0xFF2F4F7F))
             .then(
                 if (partial) {
                     Modifier.drawBehind {
                         drawRoundRect(
                             Color(0xFF8AB4F8),
-                            cornerRadius = CornerRadius(16.dp.toPx()),
+                            cornerRadius = CornerRadius(12.dp.toPx()),
                             style = Stroke(
                                 width = 1.5.dp.toPx(),
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
@@ -85,62 +88,47 @@ fun MixedTagChip(name: String, count: Int, total: Int, onClick: () -> Unit) {
                 } else Modifier
             )
             .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 10.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(name, fontSize = 13.sp, color = Color.White)
+        Text(name, fontSize = 12.sp, color = Color.White)
         Text(
             if (partial) "  $count/$total" else "  \u00D7",
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             color = Color(0xFFBBBBBB)
         )
     }
 }
 
 
-/** A rounded button-like pill for suggestions under the text field. */
+/** A rounded button-like pill for suggestions above the text field. */
 @Composable
 fun SuggestionPill(text: String, color: Color, onClick: () -> Unit) {
     Text(
         text,
-        fontSize = 13.sp,
+        fontSize = 12.sp,
         color = Color.White,
         maxLines = 1,
         modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(color)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
     )
 }
 
 
-/** Swipe up on this area to call onExpand, swipe down to call onCollapse. */
-fun Modifier.dragToToggle(onExpand: () -> Unit, onCollapse: () -> Unit): Modifier =
-    pointerInput(Unit) {
-        var total = 0f
-        detectVerticalDragGestures(
-            onDragStart = { total = 0f },
-            onDragEnd = {
-                if (total < -40f) onExpand() else if (total > 40f) onCollapse()
-            },
-            onVerticalDrag = { change, amount ->
-                change.consume()
-                total += amount
-            }
-        )
-    }
-
-
-/** The small grey bar at the top of a sheet that hints it can be dragged. */
+/** A small text button for sheet headers. (Material's TextButton is 40 dp tall; this is not.) */
 @Composable
-fun DragHandle() {
-    Box(
-        Modifier
-            .padding(top = 4.dp, bottom = 2.dp)
-            .size(width = 36.dp, height = 4.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(Color(0xFF555555))
+fun SheetTextButton(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        fontSize = 13.sp,
+        color = Color(0xFF8AB4F8),
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     )
 }
 
@@ -149,7 +137,7 @@ fun DragHandle() {
  * One tag in the All tags panel.
  * [folderCount] = files in this folder that have the tag.
  * [targetCount] / [total] = how many of the file(s) being tagged have it.
- * Not on any: plain. On all: solid with a check. On some: dashed with "x/total".
+ * Not on any: plain. On all: solid. On some: dashed with "x/total".
  */
 @Composable
 fun AllTagsChip(
@@ -164,7 +152,7 @@ fun AllTagsChip(
 
     Row(
         Modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(
                 when {
                     full -> Color(0xFF2F4F7F)
@@ -177,7 +165,7 @@ fun AllTagsChip(
                     Modifier.drawBehind {
                         drawRoundRect(
                             Color(0xFF8AB4F8),
-                            cornerRadius = CornerRadius(16.dp.toPx()),
+                            cornerRadius = CornerRadius(12.dp.toPx()),
                             style = Stroke(
                                 width = 1.5.dp.toPx(),
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
@@ -187,13 +175,12 @@ fun AllTagsChip(
                 } else Modifier
             )
             .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 10.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(name, fontSize = 13.sp, color = Color.White)
-        Text("  $folderCount", fontSize = 12.sp, color = Color(0xFF9AA0A6))
-//        if (full) Text("  \u2713", fontSize = 13.sp, color = Color.White)
-        if (partial) Text("  $targetCount/$total", fontSize = 12.sp, color = Color(0xFF8AB4F8))
+        Text(name, fontSize = 12.sp, color = Color.White)
+        Text("  $folderCount", fontSize = 11.sp, color = Color(0xFF9AA0A6))
+        if (partial) Text("  $targetCount/$total", fontSize = 11.sp, color = Color(0xFF8AB4F8))
     }
 }
 
@@ -214,15 +201,15 @@ fun AllTagsPanel(
     if (all.isEmpty()) {
         Text(
             "No tags yet. Type a name below and press + create.",
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             color = Color.Gray,
-            modifier = Modifier.padding(bottom = 10.dp)
+            modifier = Modifier.padding(bottom = 6.dp)
         )
     } else {
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(bottom = 10.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(bottom = 6.dp)
         ) {
             all.forEach { t ->
                 AllTagsChip(
@@ -321,8 +308,8 @@ fun TagSearch(
         Row(
             Modifier
                 .horizontalScroll(rememberScrollState())
-                .padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(bottom = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (canCreate) {
@@ -348,23 +335,41 @@ fun TagSearch(
             it,
             fontSize = 12.sp,
             color = Color(0xFFFF8A80),
-            modifier = Modifier.padding(bottom = 6.dp)
+            modifier = Modifier.padding(bottom = 4.dp)
         )
     }
 
-    OutlinedTextField(
+    // A compact field: a plain text field inside a rounded box of fixed height.
+    BasicTextField(
         value = query,
         onValueChange = {
             query = it.lowercase()
             message = null
         },
         singleLine = true,
-        placeholder = { Text("Add a tag") },
+        textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+        cursorBrush = SolidColor(Color.White),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { commit() }),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 8.dp)
+            .padding(bottom = 4.dp)
+            .height(COMPACT_FIELD_HEIGHT),
+        decorationBox = { inner ->
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF2A2A2A))
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (query.isEmpty()) {
+                    Text("Add a tag", fontSize = 13.sp, color = Color(0xFF777777))
+                }
+                inner()
+            }
+        }
     )
 }
 
@@ -372,7 +377,7 @@ fun TagSearch(
 /**
  * The panel under the image in the viewer. The image above shrinks to make room.
  * Collapsed: chips for the tags on the current file (tap one to remove it).
- * "All tags" (or swipe up on the header): every tag, with this file's tags marked; tap to flip.
+ * "All tags": every tag, with this file's tags marked; tap to flip.
  */
 @Composable
 fun ViewerTagSheet(
@@ -397,32 +402,21 @@ fun ViewerTagSheet(
             .fillMaxWidth()
             .heightIn(max = maxHeight)
             .background(Color(0xFF1C1C1C))
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(start = 12.dp, end = 12.dp, top = 0.dp, bottom = 2.dp)
     ) {
 
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .dragToToggle(onExpand = { expanded = true }, onCollapse = { expanded = false }),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            DragHandle()
-
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "Tags (${applied.size})",
-                    fontSize = 13.sp,
-                    color = Color.Gray,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = { expanded = !expanded }) {
-                    Text(if (expanded) "Fewer" else "All tags")
-                }
-                TextButton(onClick = onClose) { Text("Close") }
-            }
+            Text(
+                "Tags (${applied.size})",
+                fontSize = 12.sp,
+                color = Color.Gray,
+                modifier = Modifier.weight(1f)
+            )
+            SheetTextButton(if (expanded) "Fewer" else "All tags") { expanded = !expanded }
+            SheetTextButton("Close", onClose)
         }
 
         // This part scrolls if there are many tags; the field below stays in view.
@@ -445,16 +439,16 @@ fun ViewerTagSheet(
             } else if (applied.isEmpty()) {
                 Text(
                     "No tags on this file",
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     color = Color.Gray,
-                    modifier = Modifier.padding(bottom = 10.dp)
+                    modifier = Modifier.padding(bottom = 6.dp)
                 )
             } else {
                 Row(
                     Modifier
                         .horizontalScroll(rememberScrollState())
-                        .padding(bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     applied.forEach { t ->
                         TagChip(t.name) {
@@ -468,7 +462,7 @@ fun ViewerTagSheet(
         }
 
         message?.let {
-            Text(it, fontSize = 12.sp, color = Color(0xFFFF8A80), modifier = Modifier.padding(bottom = 8.dp))
+            Text(it, fontSize = 12.sp, color = Color(0xFFFF8A80), modifier = Modifier.padding(bottom = 4.dp))
         }
 
         TagSearch(
@@ -520,7 +514,7 @@ fun SelectionBar(
  * Collapsed: every tag that at least one selected file has:
  *  - solid = all selected files have it. Tap to remove it from all of them.
  *  - dashed (count/total) = only some do. Tap to put it on all of them.
- * "All tags" (or swipe up on the header): every tag in the app, same rules for tapping.
+ * "All tags": every tag in the app, same rules for tapping.
  * The search field below adds any tag (or creates one) for all selected files.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -562,36 +556,25 @@ fun SelectionTagSheet(
             .fillMaxWidth()
             .heightIn(max = maxHeight)
             .background(Color(0xFF1C1C1C))
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(start = 12.dp, end = 12.dp, top = 0.dp, bottom = 2.dp)
     ) {
 
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .dragToToggle(onExpand = { expanded = true }, onCollapse = { expanded = false }),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            DragHandle()
-
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    when (total) {
-                        0 -> "Select files to tag them"
-                        1 -> "Tagging 1 file"
-                        else -> "Tagging $total files"
-                    },
-                    fontSize = 13.sp,
-                    color = Color.Gray,
-                    modifier = Modifier.weight(1f)
-                )
-                if (total > 0) {
-                    TextButton(onClick = { expanded = !expanded }) {
-                        Text(if (expanded) "Fewer" else "All tags")
-                    }
-                }
+            Text(
+                when (total) {
+                    0 -> "Select files to tag them"
+                    1 -> "Tagging 1 file"
+                    else -> "Tagging $total files"
+                },
+                fontSize = 12.sp,
+                color = Color.Gray,
+                modifier = Modifier.weight(1f)
+            )
+            if (total > 0) {
+                SheetTextButton(if (expanded) "Fewer" else "All tags") { expanded = !expanded }
             }
         }
 
@@ -613,15 +596,15 @@ fun SelectionTagSheet(
                 } else if (shown.isEmpty()) {
                     Text(
                         "None of the selected files have tags",
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         color = Color.Gray,
-                        modifier = Modifier.padding(bottom = 10.dp)
+                        modifier = Modifier.padding(bottom = 6.dp)
                     )
                 } else {
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(bottom = 10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(bottom = 6.dp)
                     ) {
                         shown.forEach { t ->
                             MixedTagChip(t.name, counts[t.id] ?: 0, total) { tap(t) }
@@ -631,7 +614,7 @@ fun SelectionTagSheet(
             }
 
             message?.let {
-                Text(it, fontSize = 12.sp, color = Color(0xFFFF8A80), modifier = Modifier.padding(bottom = 6.dp))
+                Text(it, fontSize = 12.sp, color = Color(0xFFFF8A80), modifier = Modifier.padding(bottom = 4.dp))
             }
 
             TagSearch(

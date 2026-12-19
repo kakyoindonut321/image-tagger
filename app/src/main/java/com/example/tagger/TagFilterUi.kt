@@ -2,12 +2,7 @@ package com.example.tagger
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -79,12 +74,13 @@ private object BelowAnchor : PopupPositionProvider {
 }
 
 /**
- * The filter field (milestone 7). Plain typed text, like an imageboard search.
+ * The filter field. Plain typed text, like an imageboard search.
  * While you type, a dropdown suggests tags for the word under the cursor.
  * Picking one replaces that word and moves on, ready for the next tag.
  * Words that are not existing tags are painted orange inside the field.
  * [errors] = syntax problems in the typed text (shown under the field).
  * [counts] = files per tag id in the current folder (shown in the dropdown).
+ * The field is COMPACT_FIELD_HEIGHT tall (same as the subfolder switch and the tag search).
  */
 @Composable
 fun FilterBar(
@@ -140,11 +136,12 @@ fun FilterBar(
         Box(
             Modifier
                 .fillMaxWidth()
+                .height(COMPACT_FIELD_HEIGHT)
                 .onSizeChanged { boxWidthPx = it.width }
         ) {
             Row(
                 Modifier
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color(0xFF2A2A2A)),
                 verticalAlignment = Alignment.CenterVertically
@@ -153,7 +150,7 @@ fun FilterBar(
                     value = field,
                     onValueChange = { change(it) },
                     singleLine = true,
-                    textStyle = TextStyle(fontSize = 15.sp, color = Color.White),
+                    textStyle = TextStyle(fontSize = 13.sp, color = Color.White),
                     cursorBrush = SolidColor(Color.White),
                     visualTransformation = transformation,
                     keyboardOptions = KeyboardOptions(
@@ -165,14 +162,21 @@ fun FilterBar(
                     keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
                     modifier = Modifier
                         .weight(1f)
+                        .fillMaxHeight()
                         .onFocusChanged { focused = it.isFocused },
                     decorationBox = { inner ->
-                        Box(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Box(
+                            Modifier
+                                .fillMaxHeight()
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
                             if (field.text.isEmpty()) {
                                 Text(
                                     "filter: friend tree -family  a|b",
-                                    fontSize = 14.sp,
-                                    color = Color.Gray
+                                    fontSize = 13.sp,
+                                    color = Color.Gray,
+                                    maxLines = 1
                                 )
                             }
                             inner()
@@ -181,13 +185,15 @@ fun FilterBar(
                 )
 
                 if (field.text.isNotEmpty()) {
-                    Text(
-                        "\u2715",
-                        color = Color(0xFFBDBDBD),
-                        modifier = Modifier
+                    Box(
+                        Modifier
+                            .fillMaxHeight()
                             .clickable { onChange("") }
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    )
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("\u2715", fontSize = 13.sp, color = Color(0xFFBDBDBD))
+                    }
                 }
             }
 
@@ -208,12 +214,12 @@ fun FilterBar(
                                 Modifier
                                     .fillMaxWidth()
                                     .clickable { pick(s.name) }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     s.name,
-                                    fontSize = 15.sp,
+                                    fontSize = 13.sp,
                                     color = Color.White,
                                     modifier = Modifier.weight(1f)
                                 )

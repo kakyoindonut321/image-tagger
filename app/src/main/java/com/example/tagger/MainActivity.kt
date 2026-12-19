@@ -310,42 +310,6 @@ fun sortEntries(
     return folders + files
 }
 
-//
-///** Folders first, then files. Sort is done in memory so changing it is instant. */
-//fun sortEntries(
-//    list: List<Entry>,
-//    key: SortKey,
-//    asc: Boolean
-//): List<Entry> {
-//
-//    val nameCmp = Comparator<Entry> { a, b ->
-//        a.name.compareTo(b.name, ignoreCase = true)
-//    }
-//
-//    val fileCmp: Comparator<Entry> = when (key) {
-//        SortKey.NAME -> nameCmp
-//        SortKey.DATE -> compareBy<Entry> { it.modified }.then(nameCmp)
-//        SortKey.SIZE -> compareBy<Entry> { it.size }.then(nameCmp)
-//        SortKey.TYPE -> compareBy<Entry> { it.ext }.then(nameCmp)
-//    }
-//
-//    // Folders are always A to Z, except when sorting by name descending.
-//    val folderCmp =
-//        if (key == SortKey.NAME && !asc) nameCmp.reversed()
-//        else nameCmp
-//
-//    val folders = list
-//        .filter { it.isDir }
-//        .sortedWith(folderCmp)
-//
-//    val files = list
-//        .filter { !it.isDir }
-//        .sortedWith(if (asc) fileCmp else fileCmp.reversed())
-//
-//    return folders + files
-//}
-
-
 // ---------- Screens ----------
 
 @Composable
@@ -669,14 +633,6 @@ fun Browser(
         mutableStateOf(false)
     }
 
-    var showQueryTest by remember {
-        mutableStateOf(false)
-    }
-
-    var showWalk by remember {
-        mutableStateOf(false)
-    }
-
     // Filter (session only). It resets whenever you enter or leave a folder.
     var filterText by remember(current) {
         mutableStateOf("")
@@ -728,12 +684,6 @@ fun Browser(
     var subMode by remember(current) { mutableStateOf(false) }
     var subAsk by remember(current) { mutableStateOf(false) }   // warning dialog open
     var scan by remember(current) { mutableStateOf(ScanState.EMPTY) }
-
-//    val scope = rememberCoroutineScope()
-
-//    var testReport by remember {
-//        mutableStateOf<String?>(null)
-//    }
 
     /** Moves to another folder. restore = true when going up, false when entering. */
     fun goTo(target: File, restore: Boolean) {
@@ -856,8 +806,14 @@ fun Browser(
 
     val scanText = when {
         !subMode -> ""
-        scan.done -> " | scanned ${scan.fileCount} files in ${scan.folderCount} folders"
-        else -> " | scanning... ${scan.fileCount} files in ${scan.folderCount} folders"
+        scan.done -> "Scanned ${scan.fileCount} files in ${scan.folderCount} folders"
+        else -> "Scanning... ${scan.fileCount} files in ${scan.folderCount} folders"
+    }
+
+    val countText = when {
+        subActive -> "${media.size} of ${scan.fileCount} files shown (with subfolders)"
+        filterActive -> "${media.size} of ${allMedia.size} files shown"
+        else -> "${sorted.size} items"
     }
 
     // (still called selectedNames because the tag sheet uses it; the values are rel paths now)
@@ -886,7 +842,6 @@ fun Browser(
         selected = emptySet()
     }
 
-    // After a folder or sort change: restore the saved position, or go to the top.
     // A new filter always starts at the top.
     LaunchedEffect(activeQuery, subActive) {
         if (!loading) gridState.scrollToItem(0)
@@ -933,50 +888,149 @@ fun Browser(
             crumbScroll.scrollTo(crumbScroll.maxValue)
         }
 
-        Row(
-            Modifier
-                .horizontalScroll(crumbScroll)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        if (!selecting) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
 
-            crumbs.forEachIndexed { i, f ->
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .horizontalScroll(crumbScroll)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
 
-                if (i > 0) {
-                    Text("\u203A", color = Color.Gray)
+                    crumbs.forEachIndexed { i, f ->
+
+                        if (i > 0) {
+                            Text("\u203A", color = Color.Gray)
+                        }
+
+                        val last = f == crumbs.last()
+
+                        Text(
+                            f.name,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            color = if (last) Color.White else Color(0xFF8AB4F8),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable(enabled = !last) {
+                                    goTo(f, true)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                        )
+                    }
                 }
 
-                val last = f == crumbs.last()
+                // Three-dot menu. (The variable is still called sortMenu; it now
+                // means "the menu is open".)
+                Box {
 
-                Text(
-                    f.name,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    color = if (last) Color.White else Color(0xFF8AB4F8),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable(enabled = !last) {
-                            goTo(f, true)
+                    IconBtn(
+                        Ic.MORE,
+                        onClick = { sortMenu = true },
+                        boxSize = 40,
+                        iconSize = 22
+                    )
+
+                    DropdownMenu(
+                        expanded = sortMenu,
+                        onDismissRequest = { sortMenu = false }
+                    ) {
+
+                        // Stats (temporary, plain text)
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            Text(countText, fontSize = 12.sp, color = Color.Gray)
+                            if (scanText.isNotEmpty()) {
+                                Text(scanText, fontSize = 12.sp, color = Color.Gray)
+                            }
+                            Text(listing.stats, fontSize = 12.sp, color = Color.Gray)
                         }
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
-                )
+
+                        HorizontalDivider()
+
+                        SortKey.entries.forEach { k ->
+
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        (if (k == sortKey) "\u2713  " else "      ") +
+                                                k.label
+                                    )
+                                },
+                                onClick = {
+                                    onSort(k, if (k == sortKey) ascending else k == SortKey.NAME)
+                                    sortMenu = false
+                                }
+                            )
+                        }
+
+                        HorizontalDivider()
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    (if (ascending) "\u2713  " else "      ") +
+                                            "Ascending"
+                                )
+                            },
+                            onClick = {
+                                onSort(sortKey, true)
+                                sortMenu = false
+                            }
+                        )
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    (if (!ascending) "\u2713  " else "      ") +
+                                            "Descending"
+                                )
+                            },
+                            onClick = {
+                                onSort(sortKey, false)
+                                sortMenu = false
+                            }
+                        )
+
+                        HorizontalDivider()
+
+                        DropdownMenuItem(
+                            text = { Text("Tags (debug)") },
+                            onClick = {
+                                sortMenu = false
+                                showTagDebug = true
+                            }
+                        )
+
+                        DropdownMenuItem(
+                            text = { Text("Change root") },
+                            onClick = {
+                                sortMenu = false
+                                onChangeRoot()
+                            }
+                        )
+                    }
+                }
             }
         }
 
-        Text(
-            (when {
-                subActive -> "${media.size} of ${scan.fileCount} files shown (with subfolders)"
-                filterActive -> "${media.size} of ${allMedia.size} files shown"
-                else -> "${sorted.size} items"
-            }) + scanText +
-                    " | ${sortKey.label} ${if (ascending) "ascending" else "descending"}" +
-                    " | ${listing.stats}",
-            fontSize = 12.sp,
-            modifier = Modifier.padding(
-                horizontal = 16.dp,
-                vertical = 4.dp
-            )
-        )
+        // temporary commenting
+
+//        Text(
+//            (when {
+//                subActive -> "${media.size} of ${scan.fileCount} files shown (with subfolders)"
+//                filterActive -> "${media.size} of ${allMedia.size} files shown"
+//                else -> "${sorted.size} items"
+//            }) + scanText +
+//                    " | ${sortKey.label} ${if (ascending) "ascending" else "descending"}"
+//                    + " | ${listing.stats}",
+//            fontSize = 12.sp,
+//            modifier = Modifier.padding(
+//                horizontal = 16.dp,
+//                vertical = 4.dp
+//            )
+//        )
 
         if (selecting) {
             SelectionBar(
@@ -994,143 +1048,8 @@ fun Browser(
             )
         }
 
-        Row(
-            Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-
-            OutlinedButton(onClick = onChangeRoot) {
-                Text("Root")
-            }
-
-//            OutlinedButton(onClick = {
-//                FolderCounts.clear()
-//                pendingRestore = intArrayOf(
-//                    gridState.firstVisibleItemIndex,
-//                    gridState.firstVisibleItemScrollOffset
-//                )
-//
-//                reload++
-//
-//            }) {
-//                Text("Reload")
-//            }
-
-            OutlinedButton(onClick = { showTagDebug = true }) {
-                Text("Tags")
-            }
-
-            OutlinedButton(onClick = { showWalk = true }) {
-                Text("Walk")
-            }
-
-//            OutlinedButton(onClick = { showQueryTest = true }) {
-//                Text("Q")
-//            }
-
-//            OutlinedButton(onClick = {
-//                scope.launch {
-//                    testReport = withContext(Dispatchers.IO) {
-//                        runTagSelfTest(rootFile)
-//                    }
-//                }
-//            }) {
-//                Text("Test")
-//            }
-
-            Box {
-
-                OutlinedButton(
-                    onClick = {
-                        sortMenu = true
-                    }
-                ) {
-                    Text("Sort")
-                }
-
-                DropdownMenu(
-                    expanded = sortMenu,
-                    onDismissRequest = {
-                        sortMenu = false
-                    }
-                ) {
-
-                    SortKey.entries.forEach { k ->
-
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    (if (k == sortKey) "\u2713  " else "      ") +
-                                            k.label
-                                )
-                            },
-                            onClick = {
-                                onSort(k, if (k == sortKey) ascending else k == SortKey.NAME)
-                                sortMenu = false
-                            }
-                        )
-                    }
-
-                    HorizontalDivider()
-
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                (if (ascending) "\u2713  " else "      ") +
-                                        "Ascending"
-                            )
-                        },
-                        onClick = {
-                            onSort(sortKey, true)
-                            sortMenu = false
-                        }
-                    )
-
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                (if (!ascending) "\u2713  " else "      ") +
-                                        "Descending"
-                            )
-                        },
-                        onClick = {
-                            onSort(sortKey, false)
-                            sortMenu = false
-                        }
-                    )
-                }
-            }
-        }
-
-//        testReport?.let { report ->
-//            AlertDialog(
-//                onDismissRequest = { testReport = null },
-//                confirmButton = {
-//                    TextButton(onClick = { testReport = null }) { Text("Close") }
-//                },
-//                title = { Text("Tag storage test") },
-//                text = {
-//                    Text(
-//                        report,
-//                        fontSize = 13.sp,
-//                        modifier = Modifier.verticalScroll(rememberScrollState())
-//                    )
-//                }
-//            )
-//        }
-
         if (showTagDebug) {
-            TagDebugDialog(repo, current, media) { showTagDebug = false }
-        }
-
-        if (showQueryTest) {
-            QueryTestDialog(repo, current, media) { showQueryTest = false }
-        }
-
-        if (showWalk) {
-            WalkTestDialog(current) { showWalk = false }
+            TagDebugDialog(repo, current) { showTagDebug = false }
         }
 
         if (subAsk) {
@@ -1162,7 +1081,7 @@ fun Browser(
         }
 
         HorizontalDivider(
-            Modifier.padding(top = 6.dp)
+            Modifier.padding(top = 4.dp)
         )
 
         PullReload(
@@ -1235,7 +1154,9 @@ fun Browser(
                 Text(
                     "No files match",
                     color = Color.Gray,
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 32.dp)
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 32.dp)
                 )
             }
         }
@@ -1430,56 +1351,6 @@ fun FolderTile(
     }
 }
 
-//
-//
-//@Composable
-//fun FolderTile(
-//    dir: File,
-//    onClick: () -> Unit
-//) {
-//
-//    // Counts everything inside except hidden files. Loaded only when the tile is on screen.
-//    val count by produceState<Int?>(null, dir) {
-//
-//        value = withContext(Dispatchers.IO) {
-//            dir.list()?.count {
-//                !it.startsWith(".")
-//            }
-//        }
-//    }
-//
-//    Column(
-//        Modifier
-//            .aspectRatio(1f)
-//            .background(Color(0xFF2A2A2A))
-//            .clickable(onClick = onClick)
-//            .padding(6.dp),
-//        horizontalAlignment = Alignment.CenterHorizontally,
-//        verticalArrangement = Arrangement.Center
-//    ) {
-//
-//        Text(
-//            "\uD83D\uDCC1",
-//            fontSize = 32.sp
-//        )
-//
-//        Text(
-//            dir.name,
-//            fontSize = 12.sp,
-//            maxLines = 2,
-//            overflow = TextOverflow.Ellipsis,
-//            textAlign = TextAlign.Center
-//        )
-//
-//        Text(
-//            count?.let { "$it items" } ?: "",
-//            fontSize = 11.sp,
-//            color = Color.Gray
-//        )
-//    }
-//}
-
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaTile(
@@ -1634,14 +1505,30 @@ fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
     val pager = rememberPagerState(initialPage = req.start.coerceAtLeast(0)) { req.items.size }
     val scope = rememberCoroutineScope()
 
-    // Full focus: hide the system bars while the viewer is open.
+    // temporary in case I change my mind
+//    val view = LocalView.current
+//    DisposableEffect(Unit) {
+//        val window = (view.context as Activity).window
+//        val c = WindowCompat.getInsetsController(window, view)
+//        c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+//        c.hide(WindowInsetsCompat.Type.systemBars())
+//        onDispose { c.show(WindowInsetsCompat.Type.systemBars()) }
+//    }
+
+    // The status bar stays hidden. The navigation bar (your phone's bottom buttons)
+    // is shown while the viewer UI is shown, and hidden when the UI is hidden.
     val view = LocalView.current
+    val insets = remember(view) {
+        WindowCompat.getInsetsController((view.context as Activity).window, view)
+    }
     DisposableEffect(Unit) {
-        val window = (view.context as Activity).window
-        val c = WindowCompat.getInsetsController(window, view)
-        c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        c.hide(WindowInsetsCompat.Type.systemBars())
-        onDispose { c.show(WindowInsetsCompat.Type.systemBars()) }
+        insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        onDispose { insets.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+    LaunchedEffect(showBars) {
+        insets.hide(WindowInsetsCompat.Type.statusBars())
+        if (showBars) insets.show(WindowInsetsCompat.Type.navigationBars())
+        else insets.hide(WindowInsetsCompat.Type.navigationBars())
     }
 
     // Back closes the player first, then the tag sheet, then the viewer.
@@ -1651,12 +1538,16 @@ fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
         else onClose()
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier
+        .fillMaxSize()
+        .background(Color.Black)) {
 
         Column(Modifier.fillMaxSize()) {
 
             // The image area. It gets shorter when the tag sheet is open.
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier
+                .weight(1f)
+                .fillMaxWidth()) {
 
                 HorizontalPager(
                     state = pager,
@@ -1711,7 +1602,9 @@ fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
                         Text(
                             "${pager.currentPage + 1} / ${req.items.size}",
                             fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .horizontalScroll(rememberScrollState()),
                         )
                     }
                 }
@@ -1842,7 +1735,6 @@ fun formatTime(ms: Long): String {
     )
 }
 
-
 @Composable
 fun PlayerScreen(
     file: File,
@@ -1870,6 +1762,9 @@ fun PlayerScreen(
     var scrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
 
+    // One tap on the video hides or shows the back button and the controls.
+    var showUi by remember { mutableStateOf(true) }
+
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
@@ -1891,7 +1786,8 @@ fun PlayerScreen(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) { detectTapGestures { } } // keeps taps from reaching the viewer below
+            // Also keeps taps from reaching the viewer below.
+            .pointerInput(Unit) { detectTapGestures { showUi = !showUi } }
     ) {
         AndroidView(
             factory = { c ->
@@ -1900,75 +1796,81 @@ fun PlayerScreen(
             update = { it.player = player },
             modifier = Modifier.fillMaxSize()
         )
-        IconBtn(
-            Ic.BACK,
-            onClick = onClose,
-            modifier = Modifier.align(Alignment.TopStart).displayCutoutPadding().padding(4.dp)
-        )
 
-        Column(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(Color(0x99000000))
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-        ) {
-            val shown = if (scrubbing) (scrubValue * dur).toLong() else pos
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Slider(
-                    value = if (scrubbing) scrubValue
-                    else if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
-                    onValueChange = { scrubbing = true; scrubValue = it },
-                    onValueChangeFinished = {
-                        player.seekTo((scrubValue * dur).toLong())
-                        pos = (scrubValue * dur).toLong()
-                        scrubbing = false
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    "${formatTime(shown)} / ${formatTime(dur)}",
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(start = 8.dp)
-                )
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+        if (showUi) {
+            IconBtn(
+                Ic.BACK,
+                onClick = onClose,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .displayCutoutPadding()
+                    .padding(4.dp)
+            )
+
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0x99000000))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
-                IconBtn(
-                    Ic.LOOP,
-                    onClick = {
-                        loop = !loop
-                        player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                    },
-                    tint = if (loop) Color(0xFF8AB4F8) else Color(0xFFAAAAAA)
-                )
-                Spacer(Modifier.width(12.dp))
-                IconBtn(Ic.PREV, onClick = onPrev, enabled = hasPrev)
-                Spacer(Modifier.width(12.dp))
-                IconBtn(
-                    if (isPlaying) Ic.PAUSE else Ic.PLAY,
-                    onClick = {
-                        if (player.playbackState == Player.STATE_ENDED) {
-                            player.seekTo(0)
-                            player.play()
-                        } else if (player.isPlaying) player.pause() else player.play()
-                    },
-                    boxSize = 64,
-                    iconSize = 36
-                )
-                Spacer(Modifier.width(12.dp))
-                IconBtn(Ic.NEXT, onClick = onNext, enabled = hasNext)
+                val shown = if (scrubbing) (scrubValue * dur).toLong() else pos
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Slider(
+                        value = if (scrubbing) scrubValue
+                        else if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
+                        onValueChange = { scrubbing = true; scrubValue = it },
+                        onValueChangeFinished = {
+                            player.seekTo((scrubValue * dur).toLong())
+                            pos = (scrubValue * dur).toLong()
+                            scrubbing = false
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "${formatTime(shown)} / ${formatTime(dur)}",
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconBtn(
+                        Ic.LOOP,
+                        onClick = {
+                            loop = !loop
+                            player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                        },
+                        tint = if (loop) Color(0xFF8AB4F8) else Color(0xFFAAAAAA)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    IconBtn(Ic.PREV, onClick = onPrev, enabled = hasPrev)
+                    Spacer(Modifier.width(12.dp))
+                    IconBtn(
+                        if (isPlaying) Ic.PAUSE else Ic.PLAY,
+                        onClick = {
+                            if (player.playbackState == Player.STATE_ENDED) {
+                                player.seekTo(0)
+                                player.play()
+                            } else if (player.isPlaying) player.pause() else player.play()
+                        },
+                        boxSize = 64,
+                        iconSize = 36
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    IconBtn(Ic.NEXT, onClick = onNext, enabled = hasNext)
+                }
             }
         }
     }
 }
 
 
-enum class Ic { PLAY, PAUSE, NEXT, PREV, LOOP, BACK, TAG, CLOSE }
+enum class Ic { PLAY, PAUSE, NEXT, PREV, LOOP, BACK, TAG, CLOSE, MORE }
 
 fun DrawScope.drawIcon(kind: Ic, color: Color) {
     val w = size.width
@@ -2043,6 +1945,11 @@ fun DrawScope.drawIcon(kind: Ic, color: Color) {
             val sw = w * 0.1f
             drawLine(color, Offset(w * 0.25f, h * 0.25f), Offset(w * 0.75f, h * 0.75f), sw, StrokeCap.Round)
             drawLine(color, Offset(w * 0.75f, h * 0.25f), Offset(w * 0.25f, h * 0.75f), sw, StrokeCap.Round)
+        }
+        Ic.MORE -> {
+            drawCircle(color, radius = w * 0.09f, center = Offset(w * 0.5f, h * 0.2f))
+            drawCircle(color, radius = w * 0.09f, center = Offset(w * 0.5f, h * 0.5f))
+            drawCircle(color, radius = w * 0.09f, center = Offset(w * 0.5f, h * 0.8f))
         }
     }
 }

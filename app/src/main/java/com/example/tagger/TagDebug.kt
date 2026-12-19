@@ -1,189 +1,351 @@
 package com.example.tagger
 
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 
 // =====================================================================
-// TEMPORARY debug screen for milestone 5. Delete this whole file (and the
-// "Tags" button in Browser) once milestone 6 has the real tagging screens.
+// TEMPORARY tag manager (opened from the three-dot menu, "Tags (debug)").
+// Create, search, rename and delete tags. Counts are for the current folder only.
+// Replaced by the real tag manager in milestone 9.
 // =====================================================================
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TagDebugDialog(
     repo: TagRepo,
     dir: File,
-    files: List<Entry>,
     onClose: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
 
-    var newName by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
-    var raw by remember { mutableStateOf<String?>(null) }
+    var editingId by remember { mutableStateOf<Int?>(null) }
+    var editText by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf<Tag?>(null) }
 
     LaunchedEffect(dir) {
         repo.ensureLoaded(dir)
     }
 
-    AlertDialog(
+    val counts = remember(repo.version, dir) { repo.tagCounts(dir) }
+
+    val all = repo.catalog.active.sortedBy { it.name }
+
+    val shown =
+        if (query.isEmpty()) all
+        else all
+            .filter { it.name.contains(query) }
+            .sortedWith(compareBy<Tag>({ !it.name.startsWith(query) }, { it.name }))
+
+    val exact = repo.catalog.byName(query)
+
+    val createProblem =
+        if (query.isEmpty() || exact != null) null
+        else validateTagName(query, repo.catalog)
+
+    val canCreate = query.isNotEmpty() && exact == null && createProblem == null
+
+    fun create() {
+        val name = query
+        scope.launch {
+            val err = repo.createTag(name)
+            if (err == null) {
+                message = null
+                query = ""
+            } else {
+                message = err
+            }
+        }
+    }
+
+    fun saveRename(t: Tag) {
+        val name = editText
+        scope.launch {
+            val err = repo.renameTag(t.id, name)
+            if (err == null) {
+                editingId = null
+                message = null
+            } else {
+                message = err
+            }
+        }
+    }
+
+    Dialog(
         onDismissRequest = onClose,
-        confirmButton = {
-            TextButton(onClick = onClose) { Text("Close") }
-        },
-        title = { Text("Tag debug") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFF1C1C1C),
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .fillMaxHeight(0.8f)
+                .imePadding()
+        ) {
+            Column(Modifier.padding(12.dp)) {
 
-                Text(repo.status, fontSize = 12.sp, color = Color.Gray)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Tags (${all.size})",
+                        fontSize = 15.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    RowAction("Close", onClick = onClose)
+                }
 
+                Text(repo.status, fontSize = 11.sp, color = Color.Gray)
                 if (repo.lastSync.isNotEmpty()) {
-                    Text(repo.lastSync, fontSize = 12.sp, color = Color.Gray)
+                    Text(repo.lastSync, fontSize = 11.sp, color = Color.Gray)
                 }
 
-                Text(
-                    "Tags (Rename uses the text typed in the field below; Delete is permanent):",
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
+                Spacer(Modifier.height(8.dp))
 
-                repo.catalog.active.forEach { t ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text("${t.name} (#${t.id})", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        TextButton(onClick = {
-                            scope.launch {
-                                val err = repo.renameTag(t.id, newName)
-                                if (err == null) {
-                                    message = "Renamed to \"$newName\""
-                                    newName = ""
-                                } else {
-                                    message = err
-                                }
-                            }
-                        }) { Text("Rename") }
-                        TextButton(onClick = {
-                            scope.launch {
-                                message = repo.deleteTag(t.id) ?: "Deleted ${t.name}"
-                            }
-                        }) { Text("Delete") }
-                    }
-                }
-
-                // The field lowercases what you type (a settled rule). Nothing else is corrected.
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = {
-                        newName = it.lowercase()
+                // One field: filters the list, and offers "create" for a new valid name.
+                CompactField(
+                    value = query,
+                    onValue = {
+                        query = it.lowercase()
                         message = null
                     },
-                    singleLine = true,
-                    label = { Text("New tag name") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
+                    placeholder = "Search or create a tag",
+                    onDone = { },
+                    modifier = Modifier.fillMaxWidth()
                 )
 
-                Button(
-                    onClick = {
-                        scope.launch {
-                            val err = repo.createTag(newName)
-                            if (err == null) {
-                                message = "Created \"$newName\""
-                                newName = ""
-                            } else {
-                                message = err
-                            }
-                        }
-                    },
-                    modifier = Modifier.padding(top = 4.dp)
-                ) { Text("Create tag") }
+                if (canCreate) {
+                    Spacer(Modifier.height(5.dp))
+                    SuggestionPill("+ create \"$query\"", Color(0xFF2E6B3E)) { create() }
+                }
+
+                if (createProblem != null) {
+                    Text(
+                        createProblem,
+                        fontSize = 12.sp,
+                        color = Color(0xFFFFB74D),
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
 
                 message?.let {
-                    Text(it, fontSize = 13.sp, color = Color(0xFFFFB74D))
+                    Text(
+                        it,
+                        fontSize = 12.sp,
+                        color = Color(0xFFFF8A80),
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                 }
 
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Spacer(Modifier.height(6.dp))
 
-                Text("First 5 files in this folder (tap a tag to add or remove):", fontSize = 12.sp)
+                LazyColumn(Modifier.weight(1f)) {
 
-                if (repo.isFolderBroken(dir)) {
-                    Text("This folder's tag file is damaged.", color = Color(0xFFFF8A80))
-                }
-
-                files.filter { !it.isDir }.take(5).forEach { e ->
-
-                    val applied = repo.tagsOf(dir, e.name)
-
-                    Text(e.name, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        repo.catalog.active.forEach { t ->
-                            FilterChip(
-                                selected = t.id in applied,
-                                onClick = {
-                                    scope.launch {
-                                        val err = repo.toggleTag(dir, e.name, t.id)
-                                        if (err != null) message = err
-                                    }
-                                },
-                                label = { Text(t.name) }
+                    if (shown.isEmpty()) {
+                        item {
+                            Text(
+                                if (query.isEmpty()) "No tags yet" else "No tags match",
+                                fontSize = 13.sp,
+                                color = Color.Gray,
+                                modifier = Modifier.padding(vertical = 8.dp)
                             )
                         }
                     }
-                }
 
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    items(shown, key = { it.id }) { t ->
 
-                OutlinedButton(onClick = {
-                    scope.launch {
-                        raw = withContext(Dispatchers.IO) {
-                            val f = File(dir, TAGS_FILE)
-                            if (f.exists()) f.readText(Charsets.UTF_8)
-                            else "(no .tags.json in this folder)"
+                        if (editingId == t.id) {
+
+                            val problem =
+                                if (editText == t.name) null
+                                else validateTagName(editText, repo.catalog)
+                            val canSave = editText != t.name && problem == null
+
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CompactField(
+                                        value = editText,
+                                        onValue = {
+                                            editText = it.lowercase()
+                                            message = null
+                                        },
+                                        placeholder = "",
+                                        onDone = { if (canSave) saveRename(t) },
+                                        modifier = Modifier.weight(1f),
+                                        autoFocus = true
+                                    )
+                                    RowAction("Save", enabled = canSave) { saveRename(t) }
+                                    RowAction("Cancel", color = Color.Gray) {
+                                        editingId = null
+                                        message = null
+                                    }
+                                }
+                                if (problem != null) {
+                                    Text(
+                                        problem,
+                                        fontSize = 12.sp,
+                                        color = Color(0xFFFFB74D),
+                                        modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+                                    )
+                                }
+                            }
+
+                        } else {
+
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Name: takes all the free space, "..." when it is too long.
+                                Text(
+                                    t.name,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                // Count: fixed-width column, right-aligned (fits 5 digits).
+                                Text(
+                                    "${counts[t.id] ?: 0}",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF9AA0A6),
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .width(40.dp)
+                                        .padding(end = 4.dp)
+                                )
+                                RowAction("RE") {
+                                    editingId = t.id
+                                    editText = t.name
+                                    message = null
+                                }
+                                RowAction("DEL", color = Color(0xFFFF8A80)) {
+                                    deleting = t
+                                }
+                            }
                         }
                     }
-                }) { Text("Show this folder's .tags.json") }
-
-                raw?.let {
-                    Text(it, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
                 }
+            }
+        }
+    }
+
+    deleting?.let { t ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete this tag?") },
+            text = { Text("\"${t.name}\"") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    scope.launch {
+                        message = repo.deleteTag(t.id)
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+
+/** A small text button for a list row. */
+@Composable
+private fun RowAction(
+    text: String,
+    color: Color = Color(0xFF8AB4F8),
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Text(
+        text,
+        fontSize = 13.sp,
+        color = if (enabled) color else Color(0xFF555555),
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp)
+    )
+}
+
+
+/** The same compact field as the tag sheets: COMPACT_FIELD_HEIGHT tall, 13 sp text. */
+@Composable
+private fun CompactField(
+    value: String,
+    onValue: (String) -> Unit,
+    placeholder: String,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+    autoFocus: Boolean = false
+) {
+    val focusRequester = remember { FocusRequester() }
+
+    if (autoFocus) {
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    }
+
+    BasicTextField(
+        value = value,
+        onValueChange = onValue,
+        singleLine = true,
+        textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+        cursorBrush = SolidColor(Color.White),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        modifier = modifier
+            .height(COMPACT_FIELD_HEIGHT)
+            .focusRequester(focusRequester),
+        decorationBox = { inner ->
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF2A2A2A))
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                    Text(placeholder, fontSize = 13.sp, color = Color(0xFF777777))
+                }
+                inner()
             }
         }
     )

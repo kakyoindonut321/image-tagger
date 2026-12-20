@@ -320,39 +320,78 @@ fun App(
     val ctx = LocalContext.current
 
     val prefs = remember {
-        ctx.getSharedPreferences("tagger", Context.MODE_PRIVATE)
+        ctx.getSharedPreferences("tagger", Context.MODE_PRIVATE).also { AppSettings.init(it) }
     }
 
+    // The roots (working folders). An older install has a single "root": it becomes the first entry.
+    var roots by remember {
+        mutableStateOf(RootList.load(prefs))
+    }
+
+    // The root that is open. null = none usable, so the picker shows.
     var rootPath by remember {
-        mutableStateOf(prefs.getString("root", null))
+        mutableStateOf(RootList.startRoot(prefs, roots))
     }
 
     var pickingRoot by remember {
         mutableStateOf(false)
     }
 
+    // The folder chosen in a picker, while it is being checked for roots inside it.
+    var checking by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    // The root whose "remove from list" question is open.
+    var removeAsk by remember {
+        mutableStateOf<String?>(null)
+    }
+
     var viewer by remember {
         mutableStateOf<ViewerRequest?>(null)
     }
 
-    var confirmRootChange by remember {
+    // Sidebar and settings screen.
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+
+    var settingsOpen by remember {
         mutableStateOf(false)
+    }
+
+    // Reported by Browser. The sidebar swipe is off while files are being selected.
+    var selecting by remember {
+        mutableStateOf(false)
+    }
+
+    val top = remember {
+        Environment.getExternalStorageDirectory().path
+    }
+
+    /** Opens a root from the list (the folder screen is rebuilt for it). */
+    fun openRoot(path: String) {
+        prefs.edit().putString("root", path).apply()
+        rootPath = path
+        selecting = false
+        scope.launch { drawerState.close() }
+    }
+
+    fun addRoot(path: String) {
+        roots = RootList.add(prefs, roots, path)
+        openRoot(path)
+        pickingRoot = false
     }
 
     when {
         !hasAccess -> PermissionScreen(onRequestAccess)
 
-        rootPath == null || pickingRoot -> FolderPicker(
-            start = rootPath ?: Environment.getExternalStorageDirectory().path,
-            canCancel = rootPath != null,
-            onChosen = {
-                prefs.edit().putString("root", it).apply()
-                rootPath = it
-                pickingRoot = false
-            },
-            onCancel = {
-                pickingRoot = false
-            }
+        // First start, or every saved root is gone.
+        rootPath == null -> FolderPicker(
+            start = top,
+            existingRoots = roots,
+            canCancel = false,
+            onChosen = { checking = it },
+            onCancel = { }
         )
 
         else -> {
@@ -367,14 +406,54 @@ fun App(
 
             Box(Modifier.fillMaxSize()) {
 
-                Browser(
-                    root = rootPath!!,
-                    prefs = prefs,
-                    repo = repo,
-                    viewerOpen = viewer != null,
-                    onOpen = { viewer = it },
-                    onChangeRoot = { confirmRootChange = true }
-                )
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    // Off while a photo, the settings screen, the picker or a selection is on top.
+                    gesturesEnabled = viewer == null && !settingsOpen && !pickingRoot &&
+                            (!selecting || drawerState.isOpen),
+                    drawerContent = {
+                        ModalDrawerSheet(
+                            modifier = Modifier.width(260.dp),
+                            drawerContainerColor = Color(0xFF1E1E1E)
+                        ) {
+                            SidebarContent(
+                                roots = roots,
+                                active = rootPath!!,
+                                open = drawerState.isOpen,
+                                onSwitch = { openRoot(it) },
+                                onRemove = { removeAsk = it },
+                                onAdd = {
+                                    scope.launch { drawerState.close() }
+                                    pickingRoot = true
+                                },
+                                onSettings = {
+                                    scope.launch { drawerState.close() }
+                                    settingsOpen = true
+                                }
+                            )
+                        }
+                    }
+                ) {
+                    // key(): a different root gets a brand-new folder screen, so nothing of the
+                    // old root (folder, filter, selection, scan) can leak into it.
+                    key(rootPath!!) {
+                        Browser(
+                            root = rootPath!!,
+                            prefs = prefs,
+                            repo = repo,
+                            viewerOpen = viewer != null,
+                            onOpen = { viewer = it },
+                            onOpenSidebar = { scope.launch { drawerState.open() } },
+                            onSelecting = { selecting = it }
+                        )
+                    }
+                }
+
+                // Declared after the folder screen's Back handlers, so it wins: Back closes the
+                // sidebar before it does anything else.
+                BackHandler(enabled = drawerState.isOpen) {
+                    scope.launch { drawerState.close() }
+                }
 
                 viewer?.let {
                     Viewer(
@@ -384,34 +463,83 @@ fun App(
                     )
                 }
 
-                if (confirmRootChange) {
-                    AlertDialog(
-                        onDismissRequest = { confirmRootChange = false },
-                        title = { Text("Change root folder?") },
-                        text = {
-                            Text(
-                                "Your tags are saved inside your folders, so nothing is lost. " +
-                                        "But the app will use the tag list stored in the new root, " +
-                                        "and your current tags will not show until you pick this root again.\n\n" +
-                                        "Only continue if you really mean to switch."
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                confirmRootChange = false
-                                pickingRoot = true
-                            }) { Text("Change root") }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { confirmRootChange = false }) { Text("Cancel") }
-                        }
-                    )
+                if (settingsOpen) {
+                    SettingsScreen(onClose = { settingsOpen = false })
+                }
+
+                removeAsk?.let { path ->
+                    val name = File(path).name.ifEmpty { path }
+
+                    if (path == rootPath) {
+                        AlertDialog(
+                            onDismissRequest = { removeAsk = null },
+                            title = { Text("Can't remove the open root") },
+                            text = { Text("Switch to another root first, then remove \"$name\".") },
+                            confirmButton = {
+                                TextButton(onClick = { removeAsk = null }) { Text("OK") }
+                            }
+                        )
+                    } else {
+                        AlertDialog(
+                            onDismissRequest = { removeAsk = null },
+                            title = { Text("Remove \"$name\" from the list?") },
+                            text = {
+                                Text(
+                                    "Only the list entry is forgotten. The folder, your media and " +
+                                            "its tag files stay exactly as they are. You can add it again later."
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    roots = RootList.remove(prefs, roots, path)
+                                    removeAsk = null
+                                }) { Text("Remove") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { removeAsk = null }) { Text("Cancel") }
+                            }
+                        )
+                    }
+                }
+
+                // The picker for "Add root" sits over the folder screen, so cancelling
+                // brings you back to exactly where you were.
+                if (pickingRoot) {
+                    // Declared before the picker's own Back handler: the picker goes up a
+                    // folder first, and at its top level Back cancels.
+                    BackHandler { pickingRoot = false }
+
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .pointerInput(Unit) { detectTapGestures { } }
+                    ) {
+                        FolderPicker(
+                            start = top,
+                            existingRoots = roots,
+                            canCancel = true,
+                            onChosen = { checking = it },
+                            onCancel = { pickingRoot = false }
+                        )
+                    }
                 }
             }
         }
     }
-}
 
+    // Deep check of a chosen folder before it becomes a root.
+    checking?.let { path ->
+        AddRootCheckDialog(
+            candidate = File(path),
+            onPass = {
+                checking = null
+                addRoot(path)
+            },
+            onCancel = { checking = null }
+        )
+    }
+}
 
 /** Each folder remembers its own sort. Default: Name, ascending. */
 fun readSort(
@@ -467,6 +595,7 @@ fun PermissionScreen(onRequest: () -> Unit) {
 @Composable
 fun FolderPicker(
     start: String,
+    existingRoots: List<String>,
     canCancel: Boolean,
     onChosen: (String) -> Unit,
     onCancel: () -> Unit
@@ -492,6 +621,11 @@ fun FolderPicker(
 
     val atTop = dir.path == top.path
 
+    // Why this folder cannot be a root (null = it can).
+    val problem = remember(dir, existingRoots) {
+        rootProblem(dir, existingRoots, top)
+    }
+
     BackHandler(enabled = !atTop) {
         dir = dir.parentFile ?: top
     }
@@ -499,7 +633,7 @@ fun FolderPicker(
     Column(Modifier.fillMaxSize()) {
 
         Text(
-            "Choose the root folder",
+            "Choose a root folder",
             fontSize = 20.sp,
             modifier = Modifier.padding(16.dp)
         )
@@ -510,14 +644,25 @@ fun FolderPicker(
             modifier = Modifier.padding(horizontal = 16.dp)
         )
 
+        if (problem != null) {
+            Text(
+                problem,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = Color(0xFFFFB74D),
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp)
+            )
+        }
+
         Row(
             Modifier.padding(16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
 
-            Button(onClick = {
-                onChosen(dir.path)
-            }) {
+            Button(
+                onClick = { onChosen(dir.path) },
+                enabled = problem == null
+            ) {
                 Text("Use this folder")
             }
 
@@ -556,7 +701,6 @@ fun FolderPicker(
     }
 }
 
-
 @Composable
 fun Browser(
     root: String,
@@ -564,7 +708,8 @@ fun Browser(
     repo: TagRepo,
     viewerOpen: Boolean,
     onOpen: (ViewerRequest) -> Unit,
-    onChangeRoot: () -> Unit
+    onOpenSidebar: () -> Unit,
+    onSelecting: (Boolean) -> Unit
 ) {
 
     val rootFile = remember(root) {
@@ -630,6 +775,10 @@ fun Browser(
     }
 
     var showTagDebug by remember {
+        mutableStateOf(false)
+    }
+
+    var showRootCheck by remember {
         mutableStateOf(false)
     }
 
@@ -704,9 +853,12 @@ fun Browser(
 
     val density = LocalDensity.current
 
-    val thumbPx = remember(density) {
+    val gridSize = AppSettings.gridSize
+
+    // Large tiles are twice as wide, so their pictures are decoded bigger.
+    val thumbPx = remember(density, gridSize) {
         with(density) {
-            128.dp.roundToPx()
+            (if (gridSize == 2) 208.dp else 128.dp).roundToPx()
         }
     }
 
@@ -788,7 +940,7 @@ fun Browser(
         when {
             subActive -> subMedia
             !filterActive -> allMedia
-            else -> allMedia.filter { compiledQuery.matches(tagFiles[it.name] ?: emptyList()) }
+            else -> allMedia.filter { compiledQuery.matches(tagFiles[it.name] ?: emptyList(), it) }
         }
     }
 
@@ -829,12 +981,25 @@ fun Browser(
         selected = if (name in selected) selected - name else selected + name
     }
 
-    // Selects everything from the first to the last selected file, in grid order.
+    // Selects everything between the last two selected files (in the order you selected them),
+    // using their places in the grid. The last selected file stays the "last" one afterwards,
+    // so the next Between continues from it.
     fun selectBetween() {
-        val idx = media.indices.filter { media[it].rel in selected }
-        if (idx.size < 2) return
-        selected = selected + media.subList(idx.first(), idx.last() + 1).map { it.rel }
+        val inGrid = media.map { it.rel }.toSet()
+        val order = selected.filter { it in inGrid }
+        if (order.size < 2) return
+
+        val prev = order[order.size - 2]
+        val last = order.last()
+        val a = media.indexOfFirst { it.rel == prev }
+        val b = media.indexOfFirst { it.rel == last }
+        val range = media.subList(minOf(a, b), maxOf(a, b) + 1).map { it.rel }
+
+        selected = ((selected - last) + range - last) + last
     }
+
+    // Tells the sidebar whether we are selecting (its swipe is off while selecting).
+    LaunchedEffect(selecting) { onSelecting(selecting) }
 
     // Back leaves selection mode first (declared after the folder Back, so it wins).
     BackHandler(enabled = selecting) {
@@ -996,6 +1161,14 @@ fun Browser(
                         HorizontalDivider()
 
                         DropdownMenuItem(
+                            text = { Text("Sidebar (temporary)") },
+                            onClick = {
+                                sortMenu = false
+                                onOpenSidebar()
+                            }
+                        )
+
+                        DropdownMenuItem(
                             text = { Text("Tags (debug)") },
                             onClick = {
                                 sortMenu = false
@@ -1004,10 +1177,10 @@ fun Browser(
                         )
 
                         DropdownMenuItem(
-                            text = { Text("Change root") },
+                            text = { Text("Nested root check (temporary)") },
                             onClick = {
                                 sortMenu = false
-                                onChangeRoot()
+                                showRootCheck = true
                             }
                         )
                     }
@@ -1052,6 +1225,10 @@ fun Browser(
             TagDebugDialog(repo, current) { showTagDebug = false }
         }
 
+        if (showRootCheck) {
+            RootCheckDialog(rootFile) { showRootCheck = false }
+        }
+
         if (subAsk) {
             SubfoldersDialog(
                 turningOn = !subMode,
@@ -1076,7 +1253,13 @@ fun Browser(
 
             // Only folders that have subfolders get the switch.
             if (hasSubfolders || subMode) {
-                SubfoldersSwitch(checked = subMode, onClick = { subAsk = true })
+                SubfoldersSwitch(
+                    checked = subMode,
+                    onClick = {
+                        if (AppSettings.askSubfolders) subAsk = true
+                        else subMode = !subMode
+                    }
+                )
             }
         }
 
@@ -1091,7 +1274,11 @@ fun Browser(
         ) {
 
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(110.dp),
+                columns = when (gridSize) {
+                    0 -> GridCells.Fixed(4)
+                    2 -> GridCells.Fixed(2)
+                    else -> GridCells.Adaptive(110.dp)
+                },
                 state = gridState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(2.dp),
@@ -1114,6 +1301,7 @@ fun Browser(
                         FolderTile(
                             file,
                             reloadKey = reload,
+                            px = thumbPx,
                             onClick = {
                                 if (!selecting) goTo(file, false)
                             }
@@ -1125,6 +1313,9 @@ fun Browser(
                             file, e.isVideo, thumbPx,
                             paused = viewerOpen && (e.ext == "gif" || e.ext == "webp"),
                             tagCount = repo.activeTagsOfRel(current, e.rel).size,
+                            marks = repo.activeTagsOfRel(current, e.rel)
+                                .filter { it.id < 0 }
+                                .map { it.id },
                             folderLabel = if (subActive) parentLabel(e.rel) else null,
                             selecting = selecting,
                             selected = e.rel in selected,
@@ -1284,25 +1475,102 @@ fun BoxScope.FastScrollbar(state: LazyGridState) {
         }
     }
 }
+/** The cover file name. Matching ignores letter case. */
+const val COVER_NAME = "cover.jpg"
 
-/** Remembers each folder's item count while the app runs, so scrolling back is instant. */
+/**
+ * What a folder tile needs. [image] = the file drawn on the tile: the cover when there is a
+ * good one, otherwise the newest image or video of the folder, otherwise null (plain tile).
+ * [problem] = a short warning about cover.jpg (shown as a small pill), or null.
+ */
+class FolderInfo(
+    val count: Int,
+    val image: File?,
+    val isCover: Boolean,
+    val isVideo: Boolean,
+    val problem: String?
+)
+
+/**
+ * Remembers each folder's item count and tile image while the app runs, so scrolling back is
+ * instant. Rechecked when the folder's modified date changes; cleared by reload.
+ */
 object FolderCounts {
-    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, FolderInfo>>()
     private val gate = kotlinx.coroutines.sync.Semaphore(2)
 
-    fun cached(dir: File): Int? = cache[dir.path]?.second
+    fun cached(dir: File): FolderInfo? = cache[dir.path]?.second
 
     fun clear() = cache.clear()
 
-    suspend fun count(dir: File): Int? = withContext(Dispatchers.IO) {
+    suspend fun info(dir: File): FolderInfo? = withContext(Dispatchers.IO) {
+        val preview = AppSettings.newestPreview
         val mtime = dir.lastModified()
         val hit = cache[dir.path]
         if (hit != null && hit.first == mtime) return@withContext hit.second
 
         gate.withPermit {
-            val n = dir.list()?.count { !it.startsWith(".") }
-            if (n != null) cache[dir.path] = mtime to n
-            n
+            val files = dir.listFiles()
+            if (files == null) {
+                null
+            } else {
+                var count = 0
+                var coverCount = 0
+                var coverFile: File? = null
+                val media = ArrayList<File>()
+
+                // Names only in this pass; no file is touched yet.
+                for (f in files) {
+                    val name = f.name
+                    if (name.startsWith(".")) continue
+                    count++
+                    if (name.equals(COVER_NAME, ignoreCase = true)) {
+                        coverCount++
+                        coverFile = f
+                        continue
+                    }
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    if (preview && (ext in IMAGE_EXT || ext in VIDEO_EXT)) media.add(f)
+                }
+
+                var image: File? = null
+                var isCover = false
+                var isVideo = false
+                var problem: String? = null
+
+                val cf = coverFile
+                when {
+                    coverCount > 1 -> problem = "$coverCount covers"
+                    cf != null -> when {
+                        !cf.isFile -> problem = "bad cover"
+                        cf.length() == 0L -> problem = "empty cover"
+                        else -> {
+                            image = cf
+                            isCover = true
+                        }
+                    }
+                }
+
+                // No good cover: the newest image or video (this reads each file's date).
+                if (image == null && media.isNotEmpty()) {
+                    var newest: File? = null
+                    var newestTime = Long.MIN_VALUE
+                    for (f in media) {
+                        val t = f.lastModified()
+                        if (t > newestTime) {
+                            newestTime = t
+                            newest = f
+                        }
+                    }
+                    image = newest
+                    isVideo = newest != null &&
+                            newest.name.substringAfterLast('.', "").lowercase() in VIDEO_EXT
+                }
+
+                val result = FolderInfo(count, image, isCover, isVideo, problem)
+                cache[dir.path] = mtime to result
+                result
+            }
         }
     }
 }
@@ -1311,43 +1579,137 @@ object FolderCounts {
 fun FolderTile(
     dir: File,
     reloadKey: Int,
+    px: Int,
     onClick: () -> Unit
 ) {
 
-    // Shows the remembered count immediately; recounts only if the folder changed.
-    val count by produceState<Int?>(FolderCounts.cached(dir), dir, reloadKey) {
-        if (value == null) delay(100)
-        FolderCounts.count(dir)?.let { value = it }
+    // Shows the remembered info immediately; relists only if the folder changed.
+    val info by produceState<FolderInfo?>(FolderCounts.cached(dir), dir, reloadKey, AppSettings.newestPreview) {        if (value == null) delay(100)
+        FolderCounts.info(dir)?.let { value = it }
     }
 
-    Column(
+    val ctx = LocalContext.current
+
+    val image = info?.image
+    val isVideo = info?.isVideo == true
+
+    // Set when the image cannot be decoded. Reload tries again.
+    var failed by remember(dir, image, reloadKey) { mutableStateOf(false) }
+
+    // Videos wait 150 ms before loading, like the file tiles.
+    var ready by remember(image) { mutableStateOf(!isVideo) }
+    if (isVideo) {
+        LaunchedEffect(image) {
+            delay(150)
+            ready = true
+        }
+    }
+
+    val showImage = image != null && !failed
+
+    // A broken cover.jpg is reported; a broken "newest file" just falls back to the plain tile.
+    val problem: String? =
+        if (failed && info?.isCover == true) "bad cover" else info?.problem
+
+    val countText = info?.let { "${it.count} items" } ?: ""
+
+    val request = remember(image, px) {
+        image?.let {
+            ImageRequest.Builder(ctx)
+                .data(it)
+                .size(px)
+                .scale(Scale.FILL)
+                .build()
+        }
+    }
+
+    Box(
         Modifier
             .aspectRatio(1f)
             .background(Color(0xFF2A2A2A))
             .clickable(onClick = onClick)
-            .padding(6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
     ) {
 
-        Text(
-            "\uD83D\uDCC1",
-            fontSize = 32.sp
-        )
+        if (showImage) {
 
-        Text(
-            dir.name,
-            fontSize = 12.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center
-        )
+            if (ready && request != null) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    onError = { failed = true }
+                )
+            }
 
-        Text(
-            count?.let { "$it items" } ?: "",
-            fontSize = 11.sp,
-            color = Color.Gray
-        )
+            Column(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(Color(0x99000000))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    dir.name,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    countText,
+                    fontSize = 9.sp,
+                    lineHeight = 12.sp,
+                    color = Color(0xFFCCCCCC)
+                )
+            }
+
+        } else {
+
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+
+                Text(
+                    "\uD83D\uDCC1",
+                    fontSize = 32.sp
+                )
+
+                Text(
+                    dir.name,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    countText,
+                    fontSize = 11.sp,
+                    color = Color.Gray
+                )
+            }
+        }
+
+        if (problem != null) {
+            Text(
+                "\u26A0 $problem",
+                fontSize = 10.sp,
+                color = Color(0xFFFFB74D),
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xAA000000))
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+            )
+        }
     }
 }
 
@@ -1363,7 +1725,8 @@ fun MediaTile(
     selected: Boolean,
     onLongClick: () -> Unit,
     onClick: () -> Unit,
-    folderLabel: String? = null
+    folderLabel: String? = null,
+    marks: List<Int> = emptyList()
 ) {
 
     val ctx = LocalContext.current
@@ -1440,6 +1803,50 @@ fun MediaTile(
                         .background(Color(0x66000000))
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 )
+            }
+        }
+
+        if (marks.isNotEmpty()) {
+
+            // Color tags only (ids -1 to -8), most important first.
+            val colorIds = marks.filter { it in -8..-1 }.sortedDescending()
+            val outline = colorIds.firstOrNull()?.let { reservedColor(it) }
+
+            if (outline != null) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .border(3.dp, outline)
+                )
+            }
+
+            Row(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xAA000000))
+                    .padding(horizontal = 5.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                colorIds.forEach { id ->
+                    Box(
+                        Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(reservedColor(id))
+                            .border(0.5.dp, Color(0x88FFFFFF), CircleShape)
+                    )
+                }
+                if (-9 in marks) {
+                    Text(
+                        "\u2691",
+                        fontSize = 11.sp,
+                        lineHeight = 11.sp,
+                        color = Color(0xFFBDBDBD)
+                    )
+                }
             }
         }
 
@@ -1525,9 +1932,10 @@ fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
         insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         onDispose { insets.show(WindowInsetsCompat.Type.systemBars()) }
     }
-    LaunchedEffect(showBars) {
+    // The player always hides the navigation bar; the viewer follows its own UI toggle.
+    LaunchedEffect(showBars, playingIdx) {
         insets.hide(WindowInsetsCompat.Type.statusBars())
-        if (showBars) insets.show(WindowInsetsCompat.Type.navigationBars())
+        if (showBars && playingIdx == null) insets.show(WindowInsetsCompat.Type.navigationBars())
         else insets.hide(WindowInsetsCompat.Type.navigationBars())
     }
 
@@ -1745,7 +2153,7 @@ fun PlayerScreen(
     onClose: () -> Unit
 ) {
     val ctx = LocalContext.current
-    var loop by remember { mutableStateOf(false) }
+    var loop by remember { mutableStateOf(AppSettings.loopVideos) }
     val player = remember(file) {
         ExoPlayer.Builder(ctx).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
@@ -1981,3 +2389,16 @@ fun nextVideo(items: List<Entry>, from: Int): Int? =
 
 fun prevVideo(items: List<Entry>, from: Int): Int? =
     (from - 1 downTo 0).firstOrNull { items[it].isVideo }
+
+/** Outline and dot color of a built-in color tag (ids -1 to -8; see RESERVED_NAMES). */
+fun reservedColor(id: Int): Color = when (id) {
+    -1 -> Color(0xFFE53935)   // red
+    -2 -> Color(0xFFFB8C00)   // orange
+    -3 -> Color(0xFFFDD835)   // yellow
+    -4 -> Color(0xFF9CCC3C)   // lime
+    -5 -> Color(0xFF43A047)   // green
+    -6 -> Color(0xFF8E24AA)   // purple
+    -7 -> Color(0xFFEC407A)   // pink
+    -8 -> Color.White         // white
+    else -> Color.Gray
+}

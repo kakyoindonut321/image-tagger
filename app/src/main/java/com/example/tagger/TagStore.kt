@@ -29,17 +29,40 @@ data class Tag(
     val deleted: Boolean = false
 )
 
-/** The master list of tags. Lives in the root folder's .tags.json. */
+/**
+ * Built-in tags. They exist in every root, are never stored in a root's tag list, and have
+ * negative ids (red = -1, orange = -2, ... flagged = -9). The order is also the priority
+ * for the tile outline: the first one a file has wins. Files store these ids like any other.
+ */
+val RESERVED_NAMES = listOf(
+    "red", "orange", "yellow", "lime", "green", "purple", "pink", "white", "flagged"
+)
+
+val RESERVED_TAGS: List<Tag> = RESERVED_NAMES.mapIndexed { i, n -> Tag(-(i + 1), n) }
+
+private val RESERVED_BY_ID: Map<Int, Tag> = RESERVED_TAGS.associateBy { it.id }
+
+fun isReservedName(name: String): Boolean = name in RESERVED_NAMES
+
+/**
+ * The master list of tags. Lives in the root folder's .tags.json.
+ * A stored tag whose name is reserved is ignored (hidden and inert), so the built-in tag
+ * always wins and nothing can clash. The stored file is never changed because of it.
+ */
 data class TagCatalog(
     val nextId: Int = 1,
     val tags: List<Tag> = emptyList()
 ) {
-    val active: List<Tag> get() = tags.filter { !it.deleted }
+    val active: List<Tag>
+        get() = RESERVED_TAGS + tags.filter { !it.deleted && !isReservedName(it.name) }
 
-    fun byId(id: Int): Tag? = tags.firstOrNull { it.id == id }
+    fun byId(id: Int): Tag? =
+        if (id < 0) RESERVED_BY_ID[id]
+        else tags.firstOrNull { it.id == id && !isReservedName(it.name) }
 
     fun byName(name: String): Tag? =
-        tags.firstOrNull { !it.deleted && it.name == name }
+        RESERVED_TAGS.firstOrNull { it.name == name }
+            ?: tags.firstOrNull { !it.deleted && it.name == name }
 
     /** Adds a tag with the next free id. Does NOT check the name (validation comes later). */
     fun withNewTag(name: String): Pair<TagCatalog, Tag> {

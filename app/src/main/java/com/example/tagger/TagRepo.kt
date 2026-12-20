@@ -33,6 +33,7 @@ fun validateTagName(name: String, catalog: TagCatalog): String? {
 
     if (name != name.lowercase()) return "Use lowercase letters only"
     if (name == "untagged") return "\"untagged\" is a reserved word"
+    if (isReservedName(name)) return "\"$name\" is a built-in tag"
     if (catalog.byName(name) != null) return "That tag already exists"
     return null
 }
@@ -324,6 +325,71 @@ class TagRepo(val rootDir: File) {
         return firstError
     }
 
+    // ---------- Undo support (milestone 8i) ----------
+
+    /** The raw tag ids of the given files (rel paths), to be handed to restoreRels later. */
+    fun snapshotRels(base: File, rels: Collection<String>): Map<String, List<Int>> {
+        val out = LinkedHashMap<String, List<Int>>()
+        for (r in rels) out[r] = tagsOfRel(base, r)
+        return out
+    }
+
+    /**
+     * Puts each file's tag list back to the one in [before] (from snapshotRels).
+     * One save per folder. Returns null on success, or the first error message.
+     */
+    suspend fun restoreRels(base: File, before: Map<String, List<Int>>): String? {
+        val groups = LinkedHashMap<File, MutableMap<String, List<Int>>>()
+        for ((r, ids) in before) {
+            val f = File(base, r)
+            val parent = f.parentFile ?: continue
+            groups.getOrPut(parent) { LinkedHashMap() }[f.name] = ids
+        }
+
+        var firstError: String? = null
+        for ((dir, wanted) in groups) {
+            val err = restoreFiles(dir, wanted)
+            if (err != null && firstError == null) firstError = err
+        }
+        return firstError
+    }
+
+    private suspend fun restoreFiles(dir: File, wanted: Map<String, List<Int>>): String? = lock.withLock {
+        if (rootBroken) return@withLock "Root tag file is damaged. Saving is switched off"
+
+        val key = dir.path
+        if (key in brokenFolders) return@withLock "This folder's tag file is damaged. Saving is switched off here"
+
+        val files = folderFiles[key] ?: return@withLock "This folder's tags are not loaded yet"
+
+        val newFiles = LinkedHashMap<String, List<Int>>(files)
+        var changed = false
+
+        for ((n, ids) in wanted) {
+            val old = newFiles[n] ?: emptyList()
+            if (old == ids) continue
+            if (ids.isEmpty()) newFiles.remove(n) else newFiles[n] = ids
+            changed = true
+        }
+
+        if (!changed) return@withLock null
+
+        val cat = catalog
+        val isRoot = key == rootDir.path
+        val names = namesFor(newFiles, folderNames[key] ?: emptyMap())
+
+        val err = withContext(Dispatchers.IO) {
+            if (isRoot) TagFiles.writeRoot(dir, RootFile(cat, newFiles))
+            else TagFiles.writeFolder(dir, FolderFile(names, newFiles))
+        }
+        if (err != null) return@withLock "Could not save: $err"
+
+        folderFiles[key] = newFiles
+        if (!isRoot) folderNames[key] = if (newFiles.isEmpty()) emptyMap() else names
+        version++
+        null
+    }
+
     // ---------- Changing tags ----------
 
     /** Creates a tag. Returns null on success, or a message to show. */
@@ -353,6 +419,7 @@ class TagRepo(val rootDir: File) {
     suspend fun renameTag(id: Int, newName: String): String? = lock.withLock {
         if (rootBroken) return@withLock "Root tag file is damaged. Saving is switched off"
 
+        if (id < 0) return@withLock "Built-in tags cannot be renamed"
         val tag = catalog.byId(id) ?: return@withLock "That tag does not exist"
         if (tag.deleted) return@withLock "That tag is deleted"
 
@@ -382,6 +449,7 @@ class TagRepo(val rootDir: File) {
     suspend fun deleteTag(id: Int): String? = lock.withLock {
         if (rootBroken) return@withLock "Root tag file is damaged. Saving is switched off"
 
+        if (id < 0) return@withLock "Built-in tags cannot be deleted"
         val tag = catalog.byId(id) ?: return@withLock "That tag does not exist"
         if (tag.deleted) return@withLock null
 

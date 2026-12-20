@@ -8,31 +8,26 @@ package com.example.tagger
 /** A tag name inside the typed text (without a leading - or a | around it). end is exclusive. */
 data class TextPart(val start: Int, val end: Int)
 
-/** Finds every tag-name part in the typed text: "friend|fa -tree" -> friend, fa, tree. */
+/**
+ * Finds every tag-name part in the typed text: "friend|fa -tree" -> friend, fa, tree.
+ * @key:value searches are not tag names, so they are skipped (quotes are respected).
+ */
 fun scanParts(text: String): List<TextPart> {
     val out = ArrayList<TextPart>()
-    val n = text.length
-    var i = 0
-    while (i < n) {
-        if (text[i].isWhitespace()) {
-            i++
-            continue
-        }
-        var tokenEnd = i
-        while (tokenEnd < n && !text[tokenEnd].isWhitespace()) tokenEnd++
-
-        var s = i
+    for (t in tokenize(text)) {
+        var s = t.start
         if (text[s] == '-') s++
+        if (s < t.end && text[s] == '@') continue   // a whole @ search
 
         var p = s
-        while (p <= tokenEnd) {
-            if (p == tokenEnd || text[p] == '|') {
-                if (p > s) out.add(TextPart(s, p))
+        while (p <= t.end) {
+            if (p == t.end || text[p] == '|') {
+                // a part after a | that starts with @ is an error case; not a tag either
+                if (p > s && text[s] != '@') out.add(TextPart(s, p))
                 s = p + 1
             }
             p++
         }
-        i = tokenEnd
     }
     return out
 }

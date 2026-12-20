@@ -249,13 +249,22 @@ fun TagDebugDialog(
                                         .width(40.dp)
                                         .padding(end = 4.dp)
                                 )
-                                RowAction("RE") {
-                                    editingId = t.id
-                                    editText = t.name
-                                    message = null
-                                }
-                                RowAction("DEL", color = Color(0xFFFF8A80)) {
-                                    deleting = t
+                                if (t.id >= 0) {
+                                    RowAction("RE") {
+                                        editingId = t.id
+                                        editText = t.name
+                                        message = null
+                                    }
+                                    RowAction("DEL", color = Color(0xFFFF8A80)) {
+                                        deleting = t
+                                    }
+                                } else {
+                                    Text(
+                                        "built-in",
+                                        fontSize = 11.sp,
+                                        color = Color.Gray,
+                                        modifier = Modifier.padding(horizontal = 8.dp)
+                                    )
                                 }
                             }
                         }

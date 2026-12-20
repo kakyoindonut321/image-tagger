@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -132,6 +133,32 @@ fun SheetTextButton(text: String, onClick: () -> Unit) {
     )
 }
 
+
+/** What one change looked like before it happened: the files' tag lists, for Undo. */
+class UndoPoint(val base: File, val before: Map<String, List<Int>>)
+
+/** How many of the undo point's files differ from now (0 = nothing to undo). */
+@Composable
+fun undoCount(repo: TagRepo, u: UndoPoint): Int =
+    u.before.count { (rel, ids) -> repo.tagsOfRel(u.base, rel) != ids }
+
+/** The warning shown before an undo. */
+@Composable
+fun UndoDialog(count: Int, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Undo the last tag change?") },
+        text = {
+            Text(
+                (if (count == 1) "1 file goes" else "$count files go") +
+                        " back to how " + (if (count == 1) "it was" else "they were") +
+                        " just before that change."
+            )
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("Undo") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
+    )
+}
 
 /**
  * One tag in the All tags panel.
@@ -378,6 +405,7 @@ fun TagSearch(
  * The panel under the image in the viewer. The image above shrinks to make room.
  * Collapsed: chips for the tags on the current file (tap one to remove it).
  * "All tags": every tag, with this file's tags marked; tap to flip.
+ * "Undo" appears after a change and goes back one step (dropped when you swipe away).
  */
 @Composable
 fun ViewerTagSheet(
@@ -390,6 +418,19 @@ fun ViewerTagSheet(
 
     var message by remember(fileName) { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf(false) }
+    var undo by remember(fileName) { mutableStateOf<UndoPoint?>(null) }
+    var undoAsk by remember(fileName) { mutableStateOf(false) }
+
+    // Runs a change and remembers how the file was before it, if the change did something.
+    suspend fun tracked(action: suspend () -> String?): String? {
+        val rels = listOf(fileName)
+        val before = repo.snapshotRels(dir, rels)
+        val err = action()
+        if (err == null && repo.snapshotRels(dir, rels) != before) {
+            undo = UndoPoint(dir, before)
+        }
+        return err
+    }
 
     val applied = repo.activeTagsOfRel(dir, fileName)   // fileName is a rel path (see Entry.rel)
     val appliedIds = applied.map { it.id }.toSet()
@@ -415,6 +456,10 @@ fun ViewerTagSheet(
                 color = Color.Gray,
                 modifier = Modifier.weight(1f)
             )
+            val u = undo
+            if (u != null && undoCount(repo, u) > 0) {
+                SheetTextButton("Undo") { undoAsk = true }
+            }
             SheetTextButton(if (expanded) "Fewer" else "All tags") { expanded = !expanded }
             SheetTextButton("Close", onClose)
         }
@@ -433,7 +478,7 @@ fun ViewerTagSheet(
                     total = 1
                 ) { t ->
                     scope.launch {
-                        message = repo.toggleTagRel(dir, fileName, t.id)
+                        message = tracked { repo.toggleTagRel(dir, fileName, t.id) }
                     }
                 }
             } else if (applied.isEmpty()) {
@@ -453,7 +498,9 @@ fun ViewerTagSheet(
                     applied.forEach { t ->
                         TagChip(t.name) {
                             scope.launch {
-                                message = repo.toggleTagRel(dir, fileName, t.id, only = false)
+                                message = tracked {
+                                    repo.toggleTagRel(dir, fileName, t.id, only = false)
+                                }
                             }
                         }
                     }
@@ -471,8 +518,24 @@ fun ViewerTagSheet(
             excludeIds = appliedIds,
             resetKey = fileName
         ) { id ->
-            repo.toggleTagRel(dir, fileName, id, only = true)
+            tracked { repo.toggleTagRel(dir, fileName, id, only = true) }
         }
+    }
+
+    val u = undo
+    if (undoAsk && u != null) {
+        UndoDialog(
+            count = undoCount(repo, u),
+            onConfirm = {
+                undoAsk = false
+                scope.launch {
+                    val err = repo.restoreRels(u.base, u.before)
+                    message = err
+                    if (err == null) undo = null
+                }
+            },
+            onCancel = { undoAsk = false }
+        )
     }
 }
 
@@ -508,7 +571,6 @@ fun SelectionBar(
     }
 }
 
-
 /**
  * The panel under the grid while selecting. About a third of the screen, more when expanded.
  * Collapsed: every tag that at least one selected file has:
@@ -516,6 +578,7 @@ fun SelectionBar(
  *  - dashed (count/total) = only some do. Tap to put it on all of them.
  * "All tags": every tag in the app, same rules for tapping.
  * The search field below adds any tag (or creates one) for all selected files.
+ * "Undo" appears after a change and goes back one step (dropped when selecting ends).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -528,6 +591,19 @@ fun SelectionTagSheet(
 
     var message by remember { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf(false) }
+    var undo by remember { mutableStateOf<UndoPoint?>(null) }
+    var undoAsk by remember { mutableStateOf(false) }
+
+    // Runs a change and remembers how the selected files were before it, if it did something.
+    suspend fun tracked(action: suspend () -> String?): String? {
+        val rels = names.toList()
+        val before = repo.snapshotRels(dir, rels)
+        val err = action()
+        if (err == null && repo.snapshotRels(dir, rels) != before) {
+            undo = UndoPoint(dir, before)
+        }
+        return err
+    }
 
     val total = names.size
 
@@ -546,7 +622,7 @@ fun SelectionTagSheet(
         val c = counts[t.id] ?: 0
         scope.launch {
             // On all -> remove from all. On some or none -> put on all.
-            message = repo.setTagOnRels(dir, names, t.id, present = c < total)
+            message = tracked { repo.setTagOnRels(dir, names, t.id, present = c < total) }
         }
     }
 
@@ -573,6 +649,10 @@ fun SelectionTagSheet(
                 color = Color.Gray,
                 modifier = Modifier.weight(1f)
             )
+            val u = undo
+            if (u != null && undoCount(repo, u) > 0) {
+                SheetTextButton("Undo") { undoAsk = true }
+            }
             if (total > 0) {
                 SheetTextButton(if (expanded) "Fewer" else "All tags") { expanded = !expanded }
             }
@@ -623,8 +703,24 @@ fun SelectionTagSheet(
                 excludeIds = fullIds,
                 resetKey = dir.path
             ) { id ->
-                repo.setTagOnRels(dir, names, id, present = true)
+                tracked { repo.setTagOnRels(dir, names, id, present = true) }
             }
         }
+    }
+
+    val u = undo
+    if (undoAsk && u != null) {
+        UndoDialog(
+            count = undoCount(repo, u),
+            onConfirm = {
+                undoAsk = false
+                scope.launch {
+                    val err = repo.restoreRels(u.base, u.before)
+                    message = err
+                    if (err == null) undo = null
+                }
+            },
+            onCancel = { undoAsk = false }
+        )
     }
 }

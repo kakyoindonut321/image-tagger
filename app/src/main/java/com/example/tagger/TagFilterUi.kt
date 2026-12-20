@@ -46,14 +46,30 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 
 private val WARN = Color(0xFFFFB74D)
+private val FIELD_COLOR = Color(0xFF8AB4F8)
 
-/** The typed text with every word that is not an existing tag painted orange. */
+/**
+ * The typed text with every word that is not an existing tag painted orange.
+ * @key:value searches are light blue when the key exists, orange when it does not.
+ */
 private fun colorUnknown(
     text: String,
     catalog: TagCatalog,
     skip: SuggestionSet?
 ): AnnotatedString = buildAnnotatedString {
     append(text)
+
+    for (t in tokenize(text)) {
+        var s = t.start
+        if (text[s] == '-') s++
+        if (s < t.end && text[s] == '@') {
+            val colon = text.indexOf(':', s)
+            val key = if (colon in s until t.end) text.substring(s + 1, colon) else null
+            val ok = key != null && key in QUERY_FIELDS
+            addStyle(SpanStyle(color = if (ok) FIELD_COLOR else WARN), s, t.end)
+        }
+    }
+
     for (p in scanParts(text)) {
         // The word being typed (still being suggested) is left alone.
         if (skip != null && p.start == skip.start && p.end == skip.end) continue
@@ -173,7 +189,7 @@ fun FilterBar(
                         ) {
                             if (field.text.isEmpty()) {
                                 Text(
-                                    "filter: friend tree -family  a|b",
+                                    "filter: friend tree -family  a|b  @name:img",
                                     fontSize = 13.sp,
                                     color = Color.Gray,
                                     maxLines = 1

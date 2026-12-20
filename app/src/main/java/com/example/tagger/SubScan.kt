@@ -99,7 +99,7 @@ fun matchScanned(folders: List<ScannedFolder>, repo: TagRepo, q: CompiledQuery):
     for (f in folders) {
         val tags = repo.filesWithTags(f.dir)
         for (e in f.entries) {
-            if (q.matches(tags[e.name] ?: emptyList())) out.add(e)
+            if (q.matches(tags[e.name] ?: emptyList(), e)) out.add(e)
         }
     }
     return out

@@ -93,13 +93,21 @@ suspend fun scanSubfolders(base: File, repo: TagRepo, publish: (ScanState) -> Un
     publish(ScanState(found.toList(), found.size, files, true))
 }
 
-/** The files of the scan that match the query. Reads tags from memory only. */
-fun matchScanned(folders: List<ScannedFolder>, repo: TagRepo, q: CompiledQuery): List<Entry> {
+/** The files of the scan that match the query. [notedIn] = names of a folder's files with a note. */
+fun matchScanned(
+    folders: List<ScannedFolder>,
+    repo: TagRepo,
+    q: CompiledQuery,
+    notedIn: (File) -> Set<String>
+): List<Entry> {
     val out = ArrayList<Entry>()
     for (f in folders) {
         val tags = repo.filesWithTags(f.dir)
+        val noted = if (q.usesNotes) notedIn(f.dir) else emptySet()
         for (e in f.entries) {
-            if (q.matches(tags[e.name] ?: emptyList(), e)) out.add(e)
+            var ids = tags[e.name] ?: emptyList()
+            if (e.name in noted) ids = ids + NOTED_ID
+            if (q.matches(ids, e)) out.add(e)
         }
     }
     return out

@@ -42,7 +42,11 @@ val RESERVED_TAGS: List<Tag> = RESERVED_NAMES.mapIndexed { i, n -> Tag(-(i + 1),
 
 private val RESERVED_BY_ID: Map<Int, Tag> = RESERVED_TAGS.associateBy { it.id }
 
-fun isReservedName(name: String): Boolean = name in RESERVED_NAMES
+/** "noted" = the file has a note. A filter word only: never stored, never applied by hand. */
+const val NOTED = "noted"
+const val NOTED_ID = -100
+
+fun isReservedName(name: String): Boolean = name == NOTED || name in RESERVED_NAMES
 
 /**
  * The master list of tags. Lives in the root folder's .tags.json.

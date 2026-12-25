@@ -376,6 +376,9 @@ fun App(
         Environment.getExternalStorageDirectory().path
     }
 
+    // The folder whose own note is open.
+    var folderNote by remember { mutableStateOf<File?>(null) }
+
     // "Source" in the viewer: the file whose folder the grid should jump to.
     var sourceFile by remember { mutableStateOf<File?>(null) }
 
@@ -420,7 +423,7 @@ fun App(
                 ModalNavigationDrawer(
                     drawerState = drawerState,
                     // Off while a photo, the settings screen, the picker or a selection is on top.
-                    gesturesEnabled = viewer == null && !settingsOpen && !pickingRoot &&
+                    gesturesEnabled = viewer == null && folderNote == null && !settingsOpen && !pickingRoot &&
                             (!selecting || drawerState.isOpen),
                     drawerContent = {
                         ModalDrawerSheet(
@@ -457,7 +460,8 @@ fun App(
                             onOpenSidebar = { scope.launch { drawerState.open() } },
                             onSelecting = { selecting = it },
                             source = sourceFile,
-                            onSourceDone = { sourceFile = null }
+                            onSourceDone = { sourceFile = null },
+                            onFolderNote = { folderNote = it }
                         )
                     }
                 }
@@ -475,6 +479,10 @@ fun App(
                         onClose = { viewer = null },
                         onSource = { sourceFile = it; viewer = null }
                     )
+                }
+
+                folderNote?.let { folder ->
+                    NoteEditor(folder, null, onClose = { folderNote = null })
                 }
 
                 if (settingsOpen) {
@@ -725,7 +733,8 @@ fun Browser(
     onOpenSidebar: () -> Unit,
     onSelecting: (Boolean) -> Unit,
     source: File?,
-    onSourceDone: () -> Unit
+    onSourceDone: () -> Unit,
+    onFolderNote: (File) -> Unit
 ) {
 
     val rootFile = remember(root) {
@@ -921,6 +930,18 @@ fun Browser(
         scanSubfolders(current, repo) { scan = it }
     }
 
+    // Names of the files that have a note, read once per folder (again after a save or reload).
+    val noteCache = remember(current, reload, NoteFiles.version) { HashMap<String, Set<String>>() }
+
+    fun notedIn(folder: File): Set<String> = noteCache.getOrPut(folder.path) {
+        NoteFiles.read(folder).getOrNull()?.files?.keys ?: emptySet()
+    }
+
+    fun hasNote(rel: String): Boolean {
+        val file = File(current, rel)
+        return file.name in notedIn(file.parentFile ?: return false)
+    }
+
     val sorted = remember(listing, sortKey, ascending) {
         sortEntries(listing.entries, sortKey, ascending)
     }
@@ -950,17 +971,23 @@ fun Browser(
     // Subfolder results are used only while the mode is on AND a filter is active.
     val subActive = subMode && filterActive
 
-    val subMedia = remember(subActive, scan, compiledQuery, repo.version, sortKey, ascending) {
+    val subMedia = remember(subActive, scan, compiledQuery, repo.version, sortKey, ascending, NoteFiles.version) {
         if (!subActive) emptyList()
-        else sortEntries(matchScanned(scan.folders, repo, compiledQuery), sortKey, ascending)
+        else sortEntries(
+            matchScanned(scan.folders, repo, compiledQuery) { notedIn(it) }, sortKey, ascending
+        )
     }
 
     // The media list that the viewer, Select all and Between use. Follows the filter.
-    val media = remember(allMedia, compiledQuery, tagFiles, filterActive, subActive, subMedia) {
+    val media = remember(allMedia, compiledQuery, tagFiles, filterActive, subActive, subMedia, noteCache) {
         when {
             subActive -> subMedia
             !filterActive -> allMedia
-            else -> allMedia.filter { compiledQuery.matches(tagFiles[it.name] ?: emptyList(), it) }
+            else -> allMedia.filter {
+                var ids = tagFiles[it.name] ?: emptyList()
+                if (compiledQuery.usesNotes && it.name in notedIn(current)) ids = ids + NOTED_ID
+                compiledQuery.matches(ids, it)
+            }
         }
     }
 
@@ -1045,6 +1072,10 @@ fun Browser(
         } else {
             gridState.scrollToItem(0)
         }
+    }
+
+    val hasFolderNote = remember(current, reload, NoteFiles.version) {
+        NoteFiles.read(current).getOrNull()?.folder != null
     }
 
     // ---- Source: jump to a file in its own folder ----
@@ -1227,6 +1258,17 @@ fun Browser(
                         HorizontalDivider()
 
                         DropdownMenuItem(
+                            text = {
+                                Text(if (hasFolderNote) "Folder note  \u2022" else "Folder note")
+                            },
+                            onClick = {
+                                sortMenu = false
+                                focusManager.clearFocus()
+                                onFolderNote(current)
+                            }
+                        )
+
+                        DropdownMenuItem(
                             text = { Text("Tags (debug)") },
                             onClick = {
                                 sortMenu = false
@@ -1368,6 +1410,7 @@ fun Browser(
                             selecting = selecting,
                             selected = e.rel in selected,
                             flash = e.rel == flashName,
+                            hasNote = hasNote(e.rel),
                             onLongClick = {
                                 if (!selecting) {
                                     selecting = true
@@ -1662,6 +1705,10 @@ fun FolderTile(
 
     val countText = info?.let { "${it.count} items" } ?: ""
 
+    val hasNote by produceState(false, dir, reloadKey, NoteFiles.version) {
+        value = withContext(Dispatchers.IO) { NoteFiles.read(dir).getOrNull()?.folder != null }
+    }
+
     val request = remember(image, px) {
         image?.let {
             ImageRequest.Builder(ctx)
@@ -1745,20 +1792,40 @@ fun FolderTile(
             }
         }
 
-        if (problem != null) {
-            Text(
-                "\u26A0 $problem",
-                fontSize = 10.sp,
-                color = Color(0xFFFFB74D),
-                maxLines = 1,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xAA000000))
-                    .padding(horizontal = 5.dp, vertical = 1.dp)
-            )
+        Row(
+            Modifier
+                .align(Alignment.TopStart)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (hasNote) NoteBadge()
+            if (problem != null) {
+                Text(
+                    "\u26A0 $problem",
+                    fontSize = 10.sp,
+                    color = Color(0xFFFFB74D),
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xAA000000))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
         }
+    }
+}
+
+/** The small "this has a note" mark on a tile. */
+@Composable
+private fun NoteBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xAA000000))
+            .padding(3.dp)
+    ) {
+        Canvas(Modifier.size(12.dp)) { drawIcon(Ic.NOTE, Color.White) }
     }
 }
 
@@ -1777,7 +1844,8 @@ fun MediaTile(
     caption: String? = null,
     captionIsPath: Boolean = false,
     marks: List<Int> = emptyList(),
-    flash: Boolean = false
+    flash: Boolean = false,
+    hasNote: Boolean = false
 ) {
 
     val ctx = LocalContext.current
@@ -1883,6 +1951,15 @@ fun MediaTile(
                         )
                     }
                 }
+            }
+
+            if (hasNote) {
+                // Moves right while selecting, to leave room for the check circle.
+                NoteBadge(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = if (selecting) 32.dp else 4.dp, top = 4.dp)
+                )
             }
 
             if (tagCount > 0) {
@@ -2020,6 +2097,7 @@ fun Viewer(
     var playingIdx by remember { mutableStateOf<Int?>(null) }
     var showBars by remember { mutableStateOf(true) }
     var showTags by remember { mutableStateOf(false) }
+    var showNote by remember { mutableStateOf(false) }
     val pager = rememberPagerState(initialPage = req.start.coerceAtLeast(0)) { req.items.size }
     val scope = rememberCoroutineScope()
 
@@ -2123,6 +2201,17 @@ fun Viewer(
                                 )
                             }
                         }
+                        val noteFile = File(req.dir, item.rel)
+                        val hasNote = remember(noteFile.path, NoteFiles.version) {
+                            noteFile.parentFile?.let {
+                                NoteFiles.read(it).getOrNull()?.get(noteFile.name)
+                            } != null
+                        }
+                        IconBtn(
+                            Ic.NOTE,
+                            onClick = { showNote = true },
+                            tint = if (hasNote) Color(0xFF8AB4F8) else Color.White
+                        )
                         IconBtn(
                             Ic.TAG,
                             onClick = { showTags = !showTags },
@@ -2178,6 +2267,15 @@ fun Viewer(
                 },
                 onClose = { playingIdx = null }
             )
+        }
+
+        if (showNote) {
+            val file = File(req.dir, req.items[pager.currentPage].rel)
+            file.parentFile?.let { folder ->
+                key(file.path) {
+                    NoteEditor(folder, file.name, onClose = { showNote = false })
+                }
+            }
         }
     }
 }
@@ -2420,7 +2518,7 @@ fun PlayerScreen(
 }
 
 
-enum class Ic { PLAY, PAUSE, NEXT, PREV, LOOP, BACK, TAG, CLOSE, MORE }
+enum class Ic { PLAY, PAUSE, NEXT, PREV, LOOP, BACK, TAG, CLOSE, MORE, NOTE }
 
 fun DrawScope.drawIcon(kind: Ic, color: Color) {
     val w = size.width
@@ -2495,6 +2593,14 @@ fun DrawScope.drawIcon(kind: Ic, color: Color) {
             val sw = w * 0.1f
             drawLine(color, Offset(w * 0.25f, h * 0.25f), Offset(w * 0.75f, h * 0.75f), sw, StrokeCap.Round)
             drawLine(color, Offset(w * 0.75f, h * 0.25f), Offset(w * 0.25f, h * 0.75f), sw, StrokeCap.Round)
+        }
+        Ic.NOTE -> {
+            // A sheet of paper with three lines.
+            val line = w * 0.09f
+            drawRect(color, Offset(w * 0.2f, h * 0.1f), Size(w * 0.6f, h * 0.8f), style = Stroke(line))
+            for (y in listOf(0.34f, 0.5f, 0.66f)) {
+                drawLine(color, Offset(w * 0.32f, h * y), Offset(w * 0.68f, h * y), line)
+            }
         }
         Ic.MORE -> {
             drawCircle(color, radius = w * 0.09f, center = Offset(w * 0.5f, h * 0.2f))

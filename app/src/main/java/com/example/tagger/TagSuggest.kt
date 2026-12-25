@@ -62,13 +62,17 @@ fun suggestFor(
     val used = parts.filter { it !== cur }.map { text.substring(it.start, it.end) }.toHashSet()
 
     val found = ArrayList<Suggestion>()
-    for (t in catalog.tags) {
+    for (t in catalog.active) {
         if (t.deleted || t.name in used) continue
         if (!t.name.contains(typed)) continue
         found.add(Suggestion(t.name, if (counts == null) null else (counts[t.id] ?: 0)))
     }
     if (UNTAGGED !in used && UNTAGGED.contains(typed)) {
         found.add(Suggestion(UNTAGGED, null))
+    }
+
+    if (NOTED !in used && NOTED.contains(typed)) {
+        found.add(Suggestion(NOTED, null))
     }
 
     found.sortWith(

@@ -74,7 +74,7 @@ private fun colorUnknown(
         // The word being typed (still being suggested) is left alone.
         if (skip != null && p.start == skip.start && p.end == skip.end) continue
         val name = text.substring(p.start, p.end)
-        if (name == UNTAGGED || catalog.byName(name) != null) continue
+        if (name == UNTAGGED || name == NOTED || catalog.byName(name) != null) continue
         addStyle(SpanStyle(color = WARN), p.start, p.end)
     }
 }

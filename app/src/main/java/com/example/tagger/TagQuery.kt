@@ -185,6 +185,9 @@ class CompiledQuery(
     val live: Set<Int>,
     val unknownNames: List<String>
 ) {
+    /** True when the query asks about notes, so callers must add NOTED_ID to noted files. */
+    val usesNotes: Boolean = clauses.any { NOTED_ID in it.ids }
+
     /**
      * [ids] = the raw tag ids stored for one file (deleted/unknown ids are ignored).
      * [file] = the file itself, for @key:value searches.
@@ -227,12 +230,17 @@ fun compileQuery(parsed: ParsedQuery, catalog: TagCatalog): CompiledQuery {
                 untagged = true
                 continue
             }
+            if (name == NOTED) {
+                ids.add(NOTED_ID)
+                continue
+            }
             val tag = catalog.byName(name)
             if (tag != null) ids.add(tag.id) else unknown.add(name)
         }
         out.add(CompiledClause(c.negated, ids.toIntArray(), untagged))
     }
 
-    val live = catalog.tags.filter { !it.deleted }.map { it.id }.toHashSet()
+    // Includes the color tags. NOTED_ID is not in here, so a note alone is still "untagged".
+    val live = catalog.active.map { it.id }.toHashSet()
     return CompiledQuery(out, live, unknown.toList())
 }

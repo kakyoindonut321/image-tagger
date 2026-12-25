@@ -17,6 +17,11 @@ object AppSettings {
     private const val GRID = "gridSize"
     private const val LOOP = "loopVideos"
 
+    private const val NAMES = "showFileNames"
+
+    private const val CONFIRM_DELETE = "confirmDeleteTag"
+    private const val CONFIRM_REMOVE = "confirmRemoveTag"
+
     private var prefs: SharedPreferences? = null
 
     /** Warn before turning subfolder search on or off. Default: yes. */
@@ -35,14 +40,43 @@ object AppSettings {
     var loopVideos by mutableStateOf(false)
         private set
 
+    /** Show the file name under each tile. Default: no. */
+    var showFileNames by mutableStateOf(false)
+        private set
+
+    /** Ask before deleting a tag entirely. Default: yes. */
+    var confirmDeleteTag by mutableStateOf(true)
+        private set
+
+    /** Ask before taking a tag off files. Default: no. */
+    var confirmRemoveTag by mutableStateOf(false)
+        private set
+
     fun init(p: SharedPreferences) {
         prefs = p
         askSubfolders = p.getBoolean(ASK_SUB, true)
         newestPreview = p.getBoolean(NEWEST, true)
         gridSize = p.getInt(GRID, 1).coerceIn(0, 2)
         loopVideos = p.getBoolean(LOOP, false)
+        showFileNames = p.getBoolean(NAMES, false)
+        confirmDeleteTag = p.getBoolean(CONFIRM_DELETE, true)
+        confirmRemoveTag = p.getBoolean(CONFIRM_REMOVE, false)
     }
 
+    fun changeShowFileNames(v: Boolean) {
+        showFileNames = v
+        prefs?.edit()?.putBoolean(NAMES, v)?.apply()
+    }
+
+    fun changeConfirmDeleteTag(v: Boolean) {
+        confirmDeleteTag = v
+        prefs?.edit()?.putBoolean(CONFIRM_DELETE, v)?.apply()
+    }
+
+    fun changeConfirmRemoveTag(v: Boolean) {
+        confirmRemoveTag = v
+        prefs?.edit()?.putBoolean(CONFIRM_REMOVE, v)?.apply()
+    }
     fun changeAskSubfolders(v: Boolean) {
         askSubfolders = v
         prefs?.edit()?.putBoolean(ASK_SUB, v)?.apply()

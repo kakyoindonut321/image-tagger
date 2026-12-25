@@ -11,6 +11,8 @@ import android.app.Activity
 import android.content.SharedPreferences
 import kotlinx.coroutines.delay
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -23,6 +25,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -64,12 +67,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -368,6 +376,9 @@ fun App(
         Environment.getExternalStorageDirectory().path
     }
 
+    // "Source" in the viewer: the file whose folder the grid should jump to.
+    var sourceFile by remember { mutableStateOf<File?>(null) }
+
     /** Opens a root from the list (the folder screen is rebuilt for it). */
     fun openRoot(path: String) {
         prefs.edit().putString("root", path).apply()
@@ -444,7 +455,9 @@ fun App(
                             viewerOpen = viewer != null,
                             onOpen = { viewer = it },
                             onOpenSidebar = { scope.launch { drawerState.open() } },
-                            onSelecting = { selecting = it }
+                            onSelecting = { selecting = it },
+                            source = sourceFile,
+                            onSourceDone = { sourceFile = null }
                         )
                     }
                 }
@@ -459,7 +472,8 @@ fun App(
                     Viewer(
                         it,
                         repo,
-                        onClose = { viewer = null }
+                        onClose = { viewer = null },
+                        onSource = { sourceFile = it; viewer = null }
                     )
                 }
 
@@ -709,7 +723,9 @@ fun Browser(
     viewerOpen: Boolean,
     onOpen: (ViewerRequest) -> Unit,
     onOpenSidebar: () -> Unit,
-    onSelecting: (Boolean) -> Unit
+    onSelecting: (Boolean) -> Unit,
+    source: File?,
+    onSourceDone: () -> Unit
 ) {
 
     val rootFile = remember(root) {
@@ -723,6 +739,9 @@ fun Browser(
     var listing by remember {
         mutableStateOf(Listing(emptyList(), "Loading..."))
     }
+
+    // The folder that `listing` belongs to (it lags behind `current` while loading).
+    var listingDir by remember { mutableStateOf<File?>(null) }
 
     var reload by remember {
         mutableIntStateOf(0)
@@ -878,6 +897,7 @@ fun Browser(
             loadFolder(current)
         }
 
+        listingDir = current
         loading = false
     }
 
@@ -1012,7 +1032,7 @@ fun Browser(
         if (!loading) gridState.scrollToItem(0)
     }
 
-    // After a folder or sort change: restore the saved position, or go to the top.
+    // When the list changes (folder, sort, filter, reload): restore the saved position, or go to the top.
     LaunchedEffect(sorted, loading) {
 
         if (loading) return@LaunchedEffect
@@ -1024,6 +1044,52 @@ fun Browser(
             pendingRestore = null
         } else {
             gridState.scrollToItem(0)
+        }
+    }
+
+    // ---- Source: jump to a file in its own folder ----
+
+    // The file that is flashing right now.
+    var flashName by remember(current) { mutableStateOf<String?>(null) }
+
+    // Step 1: go to the file's folder, without filter or subfolder mode.
+    LaunchedEffect(source) {
+        val dir = source?.parentFile ?: return@LaunchedEffect
+        if (dir.path != current.path) {
+            val leaving = current.path
+            val wasFiltered = !activeQuery.isEmpty
+            goTo(dir, false)
+            // A scroll position inside filtered results means nothing later.
+            if (wasFiltered) positions.remove(leaving)
+        } else {
+            filterText = ""
+            activeQuery = ParsedQuery(emptyList(), emptyList())
+            subMode = false
+            subAsk = false
+        }
+    }
+
+    // Step 2: once that folder is listed, scroll to the file. Declared after the other
+    // scroll effects, so it wins over "go to the top".
+    LaunchedEffect(source, listingDir, loading, filterActive) {
+        val target = source ?: return@LaunchedEffect
+        val dir = target.parentFile?.path
+        if (loading || filterActive || current.path != dir || listingDir?.path != dir) {
+            return@LaunchedEffect
+        }
+        val i = sorted.indexOfFirst { !it.isDir && it.name == target.name }
+        if (i >= 0) {
+            // A third of the way down the screen, not glued to the top edge.
+            gridState.scrollToItem(i, -gridState.layoutInfo.viewportSize.height / 3)
+            flashName = target.name
+        }
+        onSourceDone()
+    }
+
+    LaunchedEffect(flashName) {
+        if (flashName != null) {
+            delay(1800)
+            flashName = null
         }
     }
 
@@ -1161,14 +1227,6 @@ fun Browser(
                         HorizontalDivider()
 
                         DropdownMenuItem(
-                            text = { Text("Sidebar (temporary)") },
-                            onClick = {
-                                sortMenu = false
-                                onOpenSidebar()
-                            }
-                        )
-
-                        DropdownMenuItem(
                             text = { Text("Tags (debug)") },
                             onClick = {
                                 sortMenu = false
@@ -1187,23 +1245,6 @@ fun Browser(
                 }
             }
         }
-
-        // temporary commenting
-
-//        Text(
-//            (when {
-//                subActive -> "${media.size} of ${scan.fileCount} files shown (with subfolders)"
-//                filterActive -> "${media.size} of ${allMedia.size} files shown"
-//                else -> "${sorted.size} items"
-//            }) + scanText +
-//                    " | ${sortKey.label} ${if (ascending) "ascending" else "descending"}"
-//                    + " | ${listing.stats}",
-//            fontSize = 12.sp,
-//            modifier = Modifier.padding(
-//                horizontal = 16.dp,
-//                vertical = 4.dp
-//            )
-//        )
 
         if (selecting) {
             SelectionBar(
@@ -1316,9 +1357,17 @@ fun Browser(
                             marks = repo.activeTagsOfRel(current, e.rel)
                                 .filter { it.id < 0 }
                                 .map { it.id },
-                            folderLabel = if (subActive) parentLabel(e.rel) else null,
+                            // Subfolder results: the folder path. Otherwise the name, if wanted.
+                            caption = when {
+                                subActive ->
+                                    if ('/' in e.rel) e.rel.substringBeforeLast('/') else null
+                                AppSettings.showFileNames -> e.name
+                                else -> null
+                            },
+                            captionIsPath = subActive,
                             selecting = selecting,
                             selected = e.rel in selected,
+                            flash = e.rel == flashName,
                             onLongClick = {
                                 if (!selecting) {
                                     selecting = true
@@ -1725,8 +1774,10 @@ fun MediaTile(
     selected: Boolean,
     onLongClick: () -> Unit,
     onClick: () -> Unit,
-    folderLabel: String? = null,
-    marks: List<Int> = emptyList()
+    caption: String? = null,
+    captionIsPath: Boolean = false,
+    marks: List<Int> = emptyList(),
+    flash: Boolean = false
 ) {
 
     val ctx = LocalContext.current
@@ -1752,145 +1803,200 @@ fun MediaTile(
         }
     }
 
-    Box(
+    // The square picture, plus a caption under it when there is one (then it is a card).
+    Column(
         Modifier
-            .aspectRatio(1f)
+            .clip(RoundedCornerShape(if (caption != null) 6.dp else 0.dp))
             .background(Color(0xFF1E1E1E))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
     ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+        ) {
 
-        if (ready && !paused) {
+            if (ready && !paused) {
 
-            AsyncImage(
-                model = request,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        if (isVideo) {
-
-            Text(
-                "\u25B6",
-                fontSize = 18.sp,
-                color = Color.White,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(6.dp)
-            )
-        }
-
-        if (folderLabel != null) {
-            Row(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .padding(start = if (selecting) 34.dp else 4.dp, end = 4.dp, top = 4.dp)
-            ) {
-                Text(
-                    folderLabel,
-                    fontSize = 10.sp,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0x66000000))
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
-        }
 
-        if (marks.isNotEmpty()) {
+            if (isVideo) {
 
-            // Color tags only (ids -1 to -8), most important first.
-            val colorIds = marks.filter { it in -8..-1 }.sortedDescending()
-            val outline = colorIds.firstOrNull()?.let { reservedColor(it) }
+                Text(
+                    "\u25B6",
+                    fontSize = 18.sp,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                )
+            }
 
-            if (outline != null) {
+            if (marks.isNotEmpty()) {
+
+                // Color tags only (ids -1 to -8), most important first.
+                val colorIds = marks.filter { it in -8..-1 }.sortedDescending()
+                val outline = colorIds.firstOrNull()?.let { reservedColor(it) }
+
+                if (outline != null) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .border(3.dp, outline)
+                    )
+                }
+
+                Row(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xAA000000))
+                        .padding(horizontal = 5.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    colorIds.forEach { id ->
+                        Box(
+                            Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(reservedColor(id))
+                                .border(0.5.dp, Color(0x88FFFFFF), CircleShape)
+                        )
+                    }
+                    if (-9 in marks) {
+                        Text(
+                            "\u2691",
+                            fontSize = 11.sp,
+                            lineHeight = 11.sp,
+                            color = Color(0xFFBDBDBD)
+                        )
+                    }
+                }
+            }
+
+            if (tagCount > 0) {
+
+                Text(
+                    "\uD83C\uDFF7 $tagCount",
+                    fontSize = 11.sp,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xAA000000))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+
+            if (selected) {
+
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .border(3.dp, outline)
+                        .background(Color(0x663B82F6))
                 )
             }
 
-            Row(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xAA000000))
-                    .padding(horizontal = 5.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                colorIds.forEach { id ->
-                    Box(
-                        Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(reservedColor(id))
-                            .border(0.5.dp, Color(0x88FFFFFF), CircleShape)
-                    )
+            // Two soft white pulses after "Source".
+            val glow = remember { Animatable(0f) }
+            LaunchedEffect(flash) {
+                if (flash) {
+                    repeat(2) {
+                        glow.animateTo(1f, tween(250))
+                        glow.animateTo(0f, tween(550))
+                    }
+                } else {
+                    glow.snapTo(0f)
                 }
-                if (-9 in marks) {
-                    Text(
-                        "\u2691",
-                        fontSize = 11.sp,
-                        lineHeight = 11.sp,
-                        color = Color(0xFFBDBDBD)
-                    )
+            }
+            if (flash) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .alpha(glow.value)
+                        .background(Color(0x66FFFFFF))
+                        .border(3.dp, Color.White)
+                )
+            }
+
+            if (selecting) {
+
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) Color(0xFF3B82F6) else Color(0x55000000))
+                        .border(1.5.dp, Color.White, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (selected) {
+                        Text("\u2713", fontSize = 13.sp, color = Color.White)
+                    }
                 }
             }
         }
+        if (caption != null) TileCaption(caption, captionIsPath)
+    }
+}
 
-        if (tagCount > 0) {
+/** At most two lines. A name is cut at the end; a path keeps its deepest folders. */
+@Composable
+private fun TileCaption(text: String, isPath: Boolean) {
+    val (size, line) = when (AppSettings.gridSize) {
+        0 -> 9.sp to 11.sp
+        2 -> 12.sp to 15.sp
+        else -> 10.sp to 13.sp
+    }
+    val style = LocalTextStyle.current.merge(TextStyle(fontSize = size, lineHeight = line))
 
-            Text(
-                "\uD83C\uDFF7 $tagCount",
-                fontSize = 11.sp,
-                color = Color.White,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xAA000000))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-        }
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 3.dp)
+    ) {
+        val measurer = rememberTextMeasurer()
+        val width = constraints.maxWidth
 
-        if (selected) {
+        val shown = remember(text, isPath, width, style) {
+            fun fits(t: String) = measurer.measure(
+                t, style, constraints = Constraints(maxWidth = width)
+            ).lineCount <= 2
 
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color(0x663B82F6))
-            )
-        }
-
-        if (selecting) {
-
-            Box(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) Color(0xFF3B82F6) else Color(0x55000000))
-                    .border(1.5.dp, Color.White, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                if (selected) {
-                    Text("\u2713", fontSize = 13.sp, color = Color.White)
-                }
+            if (!isPath || fits(text)) text
+            else {
+                val parts = text.split('/')
+                // Drop folders from the front; if the last one alone is too long, cut letters.
+                (1 until parts.size).asSequence()
+                    .map { "\u2026/" + parts.drop(it).joinToString("/") }
+                    .firstOrNull { fits(it) }
+                    ?: (parts.last().length downTo 1).asSequence()
+                        .map { "\u2026" + parts.last().takeLast(it) }
+                        .firstOrNull { fits(it) }
+                    ?: text
             }
         }
+
+        Text(
+            shown,
+            style = style,
+            color = Color(0xFFDDDDDD),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1905,7 +2011,12 @@ data class ViewerRequest(
 
 
 @Composable
-fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
+fun Viewer(
+    req: ViewerRequest,
+    repo: TagRepo,
+    onClose: () -> Unit,
+    onSource: (File) -> Unit
+) {
     var playingIdx by remember { mutableStateOf<Int?>(null) }
     var showBars by remember { mutableStateOf(true) }
     var showTags by remember { mutableStateOf(false) }
@@ -1983,8 +2094,18 @@ fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconBtn(Ic.BACK, onClick = onClose)
-                        Column(Modifier.weight(1f)) {
-                            val item = req.items[pager.currentPage]
+                        val ctx = LocalContext.current
+                        val item = req.items[pager.currentPage]
+                        // Tapping the name (or the path under it) copies the file name.
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .clickable {
+                                    ctx.getSystemService(ClipboardManager::class.java)
+                                        .setPrimaryClip(ClipData.newPlainText("File name", item.name))
+                                }
+                                .padding(vertical = 6.dp)
+                        ) {
                             Text(
                                 item.name,
                                 maxLines = 1,
@@ -2007,13 +2128,23 @@ fun Viewer(req: ViewerRequest, repo: TagRepo, onClose: () -> Unit) {
                             onClick = { showTags = !showTags },
                             tint = if (showTags) Color(0xFF8AB4F8) else Color.White
                         )
-                        Text(
-                            "${pager.currentPage + 1} / ${req.items.size}",
-                            fontSize = 13.sp,
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .horizontalScroll(rememberScrollState()),
-                        )
+                        // Actions for this one file.
+                        var menuOpen by remember { mutableStateOf(false) }
+                        Box {
+                            IconBtn(Ic.MORE, onClick = { menuOpen = true })
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Source") },
+                                    onClick = {
+                                        menuOpen = false
+                                        onSource(File(req.dir, item.rel))
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2163,6 +2294,17 @@ fun PlayerScreen(
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
+
+    // Pause when you leave the app (another app, home screen, screen off).
+    // It stays paused when you come back.
+    val activity = ctx as ComponentActivity
+    DisposableEffect(player, activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) player.pause()
+        }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
 
     var isPlaying by remember { mutableStateOf(true) }
     var pos by remember { mutableLongStateOf(0L) }

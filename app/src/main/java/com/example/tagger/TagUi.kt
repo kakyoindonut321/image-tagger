@@ -160,6 +160,20 @@ fun UndoDialog(count: Int, onConfirm: () -> Unit, onCancel: () -> Unit) {
     )
 }
 
+/** The optional warning before a tag is taken off files (see Settings). */
+@Composable
+fun RemoveTagDialog(name: String, count: Int, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Remove this tag?") },
+        text = {
+            Text("\"$name\" from " + (if (count == 1) "1 file" else "$count files"))
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("Remove") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } }
+    )
+}
+
 /**
  * One tag in the All tags panel.
  * [folderCount] = files in this folder that have the tag.
@@ -420,6 +434,7 @@ fun ViewerTagSheet(
     var expanded by remember { mutableStateOf(false) }
     var undo by remember(fileName) { mutableStateOf<UndoPoint?>(null) }
     var undoAsk by remember(fileName) { mutableStateOf(false) }
+    var removeAsk by remember(fileName) { mutableStateOf<Tag?>(null) }
 
     // Runs a change and remembers how the file was before it, if the change did something.
     suspend fun tracked(action: suspend () -> String?): String? {
@@ -434,6 +449,16 @@ fun ViewerTagSheet(
 
     val applied = repo.activeTagsOfRel(dir, fileName)   // fileName is a rel path (see Entry.rel)
     val appliedIds = applied.map { it.id }.toSet()
+
+    fun removeNow(t: Tag) {
+        scope.launch {
+            message = tracked { repo.toggleTagRel(dir, fileName, t.id, only = false) }
+        }
+    }
+
+    fun remove(t: Tag) {
+        if (AppSettings.confirmRemoveTag) removeAsk = t else removeNow(t)
+    }
 
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.55f).dp
 
@@ -477,8 +502,12 @@ fun ViewerTagSheet(
                     targetCounts = appliedIds.associateWith { 1 },
                     total = 1
                 ) { t ->
-                    scope.launch {
-                        message = tracked { repo.toggleTagRel(dir, fileName, t.id) }
+                    if (t.id in appliedIds) {
+                        remove(t)
+                    } else {
+                        scope.launch {
+                            message = tracked { repo.toggleTagRel(dir, fileName, t.id, only = true) }
+                        }
                     }
                 }
             } else if (applied.isEmpty()) {
@@ -496,13 +525,7 @@ fun ViewerTagSheet(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     applied.forEach { t ->
-                        TagChip(t.name) {
-                            scope.launch {
-                                message = tracked {
-                                    repo.toggleTagRel(dir, fileName, t.id, only = false)
-                                }
-                            }
-                        }
+                        TagChip(t.name) { remove(t) }
                     }
                 }
             }
@@ -520,6 +543,15 @@ fun ViewerTagSheet(
         ) { id ->
             tracked { repo.toggleTagRel(dir, fileName, id, only = true) }
         }
+    }
+
+    removeAsk?.let { t ->
+        RemoveTagDialog(
+            name = t.name,
+            count = 1,
+            onConfirm = { removeAsk = null; removeNow(t) },
+            onCancel = { removeAsk = null }
+        )
     }
 
     val u = undo
@@ -593,6 +625,7 @@ fun SelectionTagSheet(
     var expanded by remember { mutableStateOf(false) }
     var undo by remember { mutableStateOf<UndoPoint?>(null) }
     var undoAsk by remember { mutableStateOf(false) }
+    var removeAsk by remember { mutableStateOf<Tag?>(null) }
 
     // Runs a change and remembers how the selected files were before it, if it did something.
     suspend fun tracked(action: suspend () -> String?): String? {
@@ -618,12 +651,18 @@ fun SelectionTagSheet(
     val screenH = LocalConfiguration.current.screenHeightDp
     val maxHeight = (screenH * (if (expanded) 0.6f else 0.33f)).dp
 
-    fun tap(t: Tag) {
-        val c = counts[t.id] ?: 0
+    fun setOnAll(t: Tag, present: Boolean) {
         scope.launch {
-            // On all -> remove from all. On some or none -> put on all.
-            message = tracked { repo.setTagOnRels(dir, names, t.id, present = c < total) }
+            message = tracked { repo.setTagOnRels(dir, names, t.id, present = present) }
         }
+    }
+
+    fun tap(t: Tag) {
+        // On all -> remove from all. On some or none -> put on all.
+        val onAll = (counts[t.id] ?: 0) >= total
+        if (!onAll) setOnAll(t, true)
+        else if (AppSettings.confirmRemoveTag) removeAsk = t
+        else setOnAll(t, false)
     }
 
     Column(
@@ -706,6 +745,15 @@ fun SelectionTagSheet(
                 tracked { repo.setTagOnRels(dir, names, id, present = true) }
             }
         }
+    }
+
+    removeAsk?.let { t ->
+        RemoveTagDialog(
+            name = t.name,
+            count = total,
+            onConfirm = { removeAsk = null; setOnAll(t, false) },
+            onCancel = { removeAsk = null }
+        )
     }
 
     val u = undo

@@ -184,12 +184,33 @@ fun SettingsScreen(onClose: () -> Unit) {
                 onChange = { AppSettings.changeNewestPreview(it) }
             )
 
+            SettingToggle(
+                title = "Show file names",
+                description = "Up to two lines under each file.",
+                checked = AppSettings.showFileNames,
+                onChange = { AppSettings.changeShowFileNames(it) }
+            )
+
             SettingsHeading("Search")
             SettingToggle(
                 title = "Ask before searching subfolders",
                 description = "When off, the folder-tree button turns the search on or off immediately.",
                 checked = AppSettings.askSubfolders,
                 onChange = { AppSettings.changeAskSubfolders(it) }
+            )
+
+            SettingsHeading("Confirmations")
+            SettingToggle(
+                title = "Ask before deleting a tag",
+                description = "Deleting a tag can't be undone.",
+                checked = AppSettings.confirmDeleteTag,
+                onChange = { AppSettings.changeConfirmDeleteTag(it) }
+            )
+            SettingToggle(
+                title = "Ask before removing a tag from files",
+                description = "Applies to the viewer and to multi-select.",
+                checked = AppSettings.confirmRemoveTag,
+                onChange = { AppSettings.changeConfirmRemoveTag(it) }
             )
 
             SettingsHeading("Video")

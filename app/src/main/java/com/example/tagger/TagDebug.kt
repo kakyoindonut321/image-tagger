@@ -256,7 +256,8 @@ fun TagDebugDialog(
                                         message = null
                                     }
                                     RowAction("DEL", color = Color(0xFFFF8A80)) {
-                                        deleting = t
+                                        if (AppSettings.confirmDeleteTag) deleting = t
+                                        else scope.launch { message = repo.deleteTag(t.id) }
                                     }
                                 } else {
                                     Text(

@@ -1,0 +1,117 @@
+so what is this app? it's basically a tagging app for media, primarily images and videos, in which I could create my own tags, then I browse the media and folders like I browse a file manager, see media, select it, and then see my tags or find it, and then apply it to the image.
+
+once tagged, this would allow a special sorting that can search by tagging system.
+
+for example: 
+on the app I configure tags like: blue_sky, family, brother, with_animal, trees, house, friend, emily_friend, basketball, etc etc.
+
+then I browse the folders, access a folder called say, camera, where there are many options like sorting, searching file name, the basics for file managers, then see the list of images in thumbnails, like all the tiles right? I can then like either I click one of the tile to get to a detailed photo viewer, in which it should be a really competent built in media viewer (it means it's reliable, I could zoom in with my fingers out for example, or it'll load huge image efficiently, etc etc) and then we'll have the tag selector to apply tags to. Or I could stay in the folder seeing the tiles, in which I could hold one image to go to a selection mode, select either one or multiple more images (selection feature might have this where I select to distant position, and a special button allows me to select whatever files between it) and then I could apply the same tags simultaneously to these images.
+
+then once I did, tomorrow if I ever check again, I could use the search feature, which I could search tags like "blue_sky" or "friend mom" each tag separated by space, so tags aren't allowed to have space.
+
+then it'll show the "query" of images with these tags, an essentially filtered list of images, where I could still apply the filesystem sorting mechanism even after filtered by our app.
+
+for convenience, we may include caching for some aspect, but the point is this app must also satisfy the fact that it should be INCREDIBLY optimized.
+
+what that means? that means if it encounter a folder of 1000 or 2000 images, it shouldn't load the folder slowly, it should be fast, of course I don't expect it to not slow if there's like 10000 images but at least it doesn't immediately lags like many other official android apps who does when you need it to not to do that (this is a diss)
+
+
+planning stage:
+
+1. I will be using flutter, cuz I already familiar at it
+2. it is vibecoded, but you make the code, you ask me what I want, I make the decisions
+3. system:
+it should look and almost functions like a file manager, but a VERY optimized one that is, and it should be read only.
+
+it'll use android storage permission where it'll only ask which folder it is allowed to operate, not the permission to access all, since this is a personal app, I fear android restriction if such.
+
+whatever folder you designated it to operate, it'll be the root folder for the app.
+
+every data will be stored in a special json file or any either text or db files you think is the most appropriate to store the data.
+
+so basically, we don't store the tags data in app or in the image itself, no, we store it in a special file that exists on every folder, so if folder A has tag data, folder A will contain a special file to store that data, otherwise it hasn't been created.
+
+this allows the app to function even if I wipe the app or uninstall it, and it also wouldn't mess with the files itself, it only add a data file into a folder if it requires it, so that file is like an authority somewhat.
+
+picture this structure:
+- folder:
+|
+--- image1.jpg
+|
+--- image2.jpg
+|
+--- image3.jpg
+
+once you start adding tags to it, it may became:
+
+- folder:
+|
+--- image1.jpg
+|
+--- image2.jpg
+|
+--- image3.jpg
+|
+--- tag.db or tag.json
+
+(on any file manager, the db file is visible, duh, bc it exists, however, idk if in our own app, it should be visible, or is there an in app system to detect it or something)
+
+tags job is to filter the folder, sorting still uses like the images metadata.
+
+so like imagine this folder sorted by name (A-Z):
+- folder:
+|
+--- alex.jpg
+|
+--- bob.jpg
+|
+--- charlie.jpg
+
+or sorted by date (newest)
+- folder:
+|
+--- charlie.jpg (12/30/2026)
+|
+--- alex.jpg (10/05/2026)
+|
+--- bob.jpg (12/30/2025)
+
+
+or sorted by date (oldest)
+- folder:
+|
+--- bob.jpg (12/30/2025) 
+|
+--- alex.jpg (10/05/2026)
+|
+--- charlie.jpg (12/30/2026)
+
+then, imagine if I filter the tags like: "brother":
+- folder:
+|
+--- bob.jpg (bob is my brother)
+
+then, or filter it like: "friend":
+- folder:
+|
+--- alex.jpg
+|
+--- charlie.jpg
+
+or filter "friend" but sorted by name (Z-A):
+- folder:
+|
+--- charlie.jpg
+|
+--- alex.jpg
+
+
+or filter: "friend tree":
+- folder:
+|
+--- alex.jpg (in this photo also exists a tree)
+
+4. design/ UI/UX
+I'll tell you after this, but I propose that you tried attempting the initial design and principle first so that I could check if I allow it or if I rather step in myself to design it myself.
+
+so, I want you to think about this and we discuss.

@@ -22,7 +22,18 @@ object AppSettings {
     private const val CONFIRM_DELETE = "confirmDeleteTag"
     private const val CONFIRM_REMOVE = "confirmRemoveTag"
 
+    private const val TAG_SORT = "tagSort"
+    private const val TAG_REVERSED = "tagSortReversed"
+
     private var prefs: SharedPreferences? = null
+
+    /** Tag manager order: 0 = name, 1 = file count, 2 = newest. */
+    var tagSort by mutableIntStateOf(0)
+        private set
+
+    /** True = the chosen order is turned around. */
+    var tagSortReversed by mutableStateOf(false)
+        private set
 
     /** Warn before turning subfolder search on or off. Default: yes. */
     var askSubfolders by mutableStateOf(true)
@@ -54,6 +65,8 @@ object AppSettings {
 
     fun init(p: SharedPreferences) {
         prefs = p
+        tagSort = p.getInt(TAG_SORT, 0).coerceIn(0, 2)
+        tagSortReversed = p.getBoolean(TAG_REVERSED, false)
         askSubfolders = p.getBoolean(ASK_SUB, true)
         newestPreview = p.getBoolean(NEWEST, true)
         gridSize = p.getInt(GRID, 1).coerceIn(0, 2)
@@ -61,6 +74,12 @@ object AppSettings {
         showFileNames = p.getBoolean(NAMES, false)
         confirmDeleteTag = p.getBoolean(CONFIRM_DELETE, true)
         confirmRemoveTag = p.getBoolean(CONFIRM_REMOVE, false)
+    }
+
+    fun changeTagSort(sort: Int, reversed: Boolean) {
+        tagSort = sort
+        tagSortReversed = reversed
+        prefs?.edit()?.putInt(TAG_SORT, sort)?.putBoolean(TAG_REVERSED, reversed)?.apply()
     }
 
     fun changeShowFileNames(v: Boolean) {

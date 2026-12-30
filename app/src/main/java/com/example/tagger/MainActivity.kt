@@ -922,7 +922,7 @@ fun Browser(
         mutableStateOf<Set<String>>(emptySet())
     }
 
-    var showTagDebug by remember {
+    var showTags by remember {
         mutableStateOf(false)
     }
 
@@ -981,6 +981,9 @@ fun Browser(
     var subMode by remember(current) { mutableStateOf(false) }
     var subAsk by remember(current) { mutableStateOf(false) }   // warning dialog open
     var scan by remember(current) { mutableStateOf(ScanState.EMPTY) }
+
+    // A tag picked with "Whole root" in the manager: applied once we are at the root.
+    var pendingPick by remember { mutableStateOf<String?>(null) }
 
     /** Moves to another folder. restore = true when going up, false when entering. */
     fun goTo(target: File, restore: Boolean) {
@@ -1217,6 +1220,14 @@ fun Browser(
     // The file that is flashing right now.
     var flashName by remember(current) { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(current, pendingPick) {
+        val name = pendingPick ?: return@LaunchedEffect
+        if (current.path != rootFile.path) return@LaunchedEffect
+        subMode = true
+        onFilterChange(name)
+        pendingPick = null
+    }
+
     // Step 1: go to the file's folder, without filter or subfolder mode.
     LaunchedEffect(source) {
         val dir = source?.parentFile ?: return@LaunchedEffect
@@ -1403,10 +1414,10 @@ fun Browser(
                         )
 
                         DropdownMenuItem(
-                            text = { Text("Tags (debug)") },
+                            text = { Text("Tags") },
                             onClick = {
                                 sortMenu = false
-                                showTagDebug = true
+                                showTags = true
                             }
                         )
 
@@ -1438,8 +1449,26 @@ fun Browser(
             )
         }
 
-        if (showTagDebug) {
-            TagDebugDialog(repo, current) { showTagDebug = false }
+        if (showTags) {
+            TagManager(
+                repo, current, rootFile,
+                fileNames = listing.entries.filter { !it.isDir }.map { it.name },
+                hasSubfolders = listing.entries.any { it.isDir },
+                onPick = { name, range ->
+                    showTags = false
+                    if (range == 2 && current.path != rootFile.path) {
+                        val leaving = current.path
+                        val wasFiltered = !activeQuery.isEmpty
+                        pendingPick = name
+                        goTo(rootFile, false)
+                        if (wasFiltered) positions.remove(leaving)
+                    } else {
+                        subMode = range != 0
+                        onFilterChange(name)
+                    }
+                },
+                onClose = { showTags = false }
+            )
         }
 
         if (showRootCheck) {

@@ -382,12 +382,41 @@ fun App(
     // "Source" in the viewer: the file whose folder the grid should jump to.
     var sourceFile by remember { mutableStateOf<File?>(null) }
 
+    // The open root's folder has disappeared.
+    var rootGone by remember { mutableStateOf(false) }
+    // Goes up to rebuild everything for the same root after it comes back.
+    var reopen by remember { mutableStateOf(0) }
+    // Goes up every time you return to the app.
+    var resumes by remember { mutableStateOf(0) }
+
+    fun showRootGone() {
+        rootGone = true
+        viewer = null
+        folderNote = null
+        selecting = false
+    }
+
+    val access by rememberUpdatedState(hasAccess)
+    val activity = ctx as ComponentActivity
+    DisposableEffect(activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && access) {
+                resumes++
+                val path = rootPath
+                if (path != null && !File(path).isDirectory) showRootGone()
+            }
+        }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
+
     /** Opens a root from the list (the folder screen is rebuilt for it). */
     fun openRoot(path: String) {
         prefs.edit().putString("root", path).apply()
         rootPath = path
+        rootGone = false
         selecting = false
-        scope.launch { drawerState.close() }
+        if (drawerState.isOpen) scope.launch { drawerState.close() }
     }
 
     fun addRoot(path: String) {
@@ -399,18 +428,46 @@ fun App(
     when {
         !hasAccess -> PermissionScreen(onRequestAccess)
 
-        // First start, or every saved root is gone.
-        rootPath == null -> FolderPicker(
-            start = top,
-            existingRoots = roots,
-            canCancel = false,
-            onChosen = { checking = it },
-            onCancel = { }
+        // First start, every saved root is gone, or "Switch root" after one disappeared.
+        rootPath == null -> Column(Modifier.fillMaxSize()) {
+            SavedRoots(
+                roots = roots,
+                onOpen = { openRoot(it) },
+                onRemove = { roots = RootList.remove(prefs, roots, it) }
+            )
+            Box(Modifier.weight(1f)) {
+                FolderPicker(
+                    start = top,
+                    existingRoots = roots,
+                    canCancel = false,
+                    onChosen = { checking = it },
+                    onCancel = { }
+                )
+            }
+        }
+
+        rootGone -> RootGoneScreen(
+            path = rootPath!!,
+            onRetry = {
+                if (File(rootPath!!).isDirectory) {
+                    reopen++
+                    rootGone = false
+                }
+            },
+            onSwitch = {
+                rootPath = null
+                rootGone = false
+            },
+            onRemove = {
+                roots = RootList.remove(prefs, roots, rootPath!!)
+                rootPath = RootList.startRoot(prefs, roots)
+                rootGone = false
+            }
         )
 
         else -> {
 
-            val repo = remember(rootPath) {
+            val repo = remember(rootPath, reopen) {
                 TagRepo(File(rootPath!!))
             }
 
@@ -450,7 +507,7 @@ fun App(
                 ) {
                     // key(): a different root gets a brand-new folder screen, so nothing of the
                     // old root (folder, filter, selection, scan) can leak into it.
-                    key(rootPath!!) {
+                    key(rootPath!!, reopen) {
                         Browser(
                             root = rootPath!!,
                             prefs = prefs,
@@ -461,7 +518,9 @@ fun App(
                             onSelecting = { selecting = it },
                             source = sourceFile,
                             onSourceDone = { sourceFile = null },
-                            onFolderNote = { folderNote = it }
+                            onFolderNote = { folderNote = it },
+                            resumes = resumes,
+                            onRootGone = { showRootGone() }
                         )
                     }
                 }
@@ -614,6 +673,65 @@ fun PermissionScreen(onRequest: () -> Unit) {
 }
 
 
+/** The saved roots, above the folder picker: open one, or forget one that is missing. */
+@Composable
+private fun SavedRoots(roots: List<String>, onOpen: (String) -> Unit, onRemove: (String) -> Unit) {
+    if (roots.isEmpty()) return
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = 220.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Text("Your roots", fontSize = 12.sp, color = Color.Gray)
+        for (path in roots) {
+            val exists = File(path).isDirectory
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        File(path).name.ifEmpty { path },
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
+                        color = if (exists) Color.White else Color.Gray
+                    )
+                    Text(
+                        if (exists) path else "missing | $path",
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        color = Color.Gray
+                    )
+                }
+                TextButton(onClick = { if (exists) onOpen(path) else onRemove(path) }) {
+                    Text(if (exists) "Open" else "Remove")
+                }
+            }
+        }
+        HorizontalDivider()
+    }
+}
+
+/** Shown when the open root's folder is no longer there. */
+@Composable
+private fun RootGoneScreen(path: String, onRetry: () -> Unit, onSwitch: () -> Unit, onRemove: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("Folder not found", fontSize = 20.sp)
+        Spacer(Modifier.height(8.dp))
+        Text(path, fontSize = 13.sp, color = Color.Gray)
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = onRetry) { Text("Retry") }
+        OutlinedButton(onClick = onSwitch) { Text("Switch root") }
+        TextButton(onClick = onRemove) { Text("Remove from list") }
+    }
+}
+
+
 @Composable
 fun FolderPicker(
     start: String,
@@ -734,7 +852,9 @@ fun Browser(
     onSelecting: (Boolean) -> Unit,
     source: File?,
     onSourceDone: () -> Unit,
-    onFolderNote: (File) -> Unit
+    onFolderNote: (File) -> Unit,
+    resumes: Int,
+    onRootGone: () -> Unit
 ) {
 
     val rootFile = remember(root) {
@@ -894,6 +1014,20 @@ fun Browser(
 
     BackHandler(enabled = !atRoot) {
         goTo(current.parentFile ?: rootFile, true)
+    }
+
+    // The folder can vanish (renamed or deleted elsewhere): go up to the nearest one left.
+    LaunchedEffect(current, reload, resumes) {
+        if (current.isDirectory) return@LaunchedEffect
+        if (!rootFile.isDirectory) {
+            onRootGone()
+        } else {
+            var dir = current.parentFile ?: rootFile
+            while (dir.path != rootFile.path && !dir.isDirectory) {
+                dir = dir.parentFile ?: rootFile
+            }
+            goTo(dir, true)
+        }
     }
 
     LaunchedEffect(current, reload) {
